@@ -18,6 +18,7 @@ const PAGE_SCRIPT = `(() => {
     const rect = element.getBoundingClientRect();
     return {
       tag: element.localName, text: element.textContent.trim(), className: element.className,
+      look: { radius: 6, height: Math.round(rect.height), fontWeight: 500, lightness: 0.9 },
       rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
       line: Number(element.dataset.line), variant: element.dataset.variant || null,
     };

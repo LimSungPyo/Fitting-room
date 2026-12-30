@@ -8,7 +8,13 @@ export interface CssRule {
   css: Record<string, string>;
 }
 
-const rules = generated as unknown as Record<string, CssRule[]>;
+const rules = generated as unknown as Record<string, { className: string; rules: CssRule[] }>;
+
+export function rulesOf(id: string): CssRule[] {
+  const found = Object.hasOwn(rules, id) ? rules[id] : undefined;
+  if (!found) throw new Error(`CSS가 없는 스타일입니다: ${id}. build:css를 실행하세요.`);
+  return found.rules;
+}
 
 /** 원래 버튼의 모양이 비치지 않게 먼저 지운다. 배치에 쓰는 속성은 건드리지 않는다 */
 const RESET: Record<string, string> = {
@@ -39,8 +45,7 @@ export function parseStyleClass(name: string): { id: string; reach: StyleReach; 
 }
 
 export function cssText(id: string, options: CssOptions = {}): string {
-  const found = rules[id];
-  if (!found) throw new Error(`CSS가 없는 스타일입니다: ${id}`);
+  const found = rulesOf(id);
   // 원래 모양이 ".toolbar .button:hover"처럼 적혀 있어도 이기도록 :not(#…)으로 우선순위만 올린다
   const selector = `.${styleClass(id, options)}${":not(#fr)".repeat(LEVEL[options.reach ?? "all"])}`;
   const block = (rule: CssRule, indent: string) => {

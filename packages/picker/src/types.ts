@@ -32,6 +32,7 @@ export interface RawPick {
   rect: PickedElement["rect"];
   hops: { name: string; stack: string }[];
   features: ElementFeatures;
+  look: { fontWeight: number; rgb: [number, number, number] };
 }
 
 export type PollResult =

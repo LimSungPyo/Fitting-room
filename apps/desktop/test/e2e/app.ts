@@ -35,6 +35,8 @@ export class TestApp {
         FITTING_ROOM_DATA_DIR: join(this.root, "data"),
         FITTING_ROOM_FAKE_EVENTS: this.#events,
         FITTING_ROOM_FAKE_STEP_MS: "250",
+        // 시험하는 PC에 깔린 진짜 Claude를 부르지 않는다.
+        FITTING_ROOM_CLAUDE: join(this.root, "claude"),
         ...env,
       },
     });
@@ -135,7 +137,9 @@ export class TestApp {
 
   async applyStyle(name: string): Promise<void> {
     // 가운데에는 미리보기 버튼이 있어 이름이 적힌 아래쪽을 누른다.
-    const row = this.inspector.getByRole("listitem").filter({ hasText: name });
+    const row = this.inspector.getByRole("listitem").filter({ has: this.page.getByText(name, { exact: true }) });
+    // 화면 밖의 행은 그리지 않아 높이가 어림값이다.
+    await row.scrollIntoViewIfNeeded();
     const { height } = (await row.boundingBox())!;
     await row.click({ position: { x: 20, y: height - 12 } });
   }

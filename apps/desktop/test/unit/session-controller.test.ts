@@ -96,20 +96,22 @@ function setup(userData: string) {
   const settings: Settings = {
     device: "pc",
     layout: { leftWidth: 1, leftCollapsed: false, bottomHeight: 1, bottomCollapsed: false },
+    assistant: false,
   };
   const store = { settings, recents: [], update: vi.fn(), addRecent: vi.fn(), removeRecent: vi.fn() };
   const recovery = new RecoveryStore(userData);
   const events: AppEvent[] = [];
   const style = { id: "pill", kind: "button", name: "알약", description: "", className: "", tags: [], source: { origin: "original" } } as const;
+  const assistant = { isAvailable: vi.fn(async () => true), ask: vi.fn(async () => ({ ok: true as const, ids: ["pill"], reason: "" })), cancel: vi.fn() };
   const controller = new SessionController(
-    { runner, editor, styles: [{ ...style, tags: [] }], createPicker: () => picker },
+    { runner, editor, styles: [{ ...style, tags: [] }], createPicker: () => picker, assistant },
     target,
     store,
     recovery,
     (event) => events.push(event),
   );
   const notices = () => events.flatMap((event) => (event.type === "notice" ? [event.notice.text] : []));
-  return { controller, runner, editor, picker, target, store, recovery, notices };
+  return { controller, runner, editor, picker, target, store, recovery, notices, assistant, settings };
 }
 
 let context: ReturnType<typeof setup>;
@@ -125,6 +127,24 @@ async function openAndPick() {
   await context.controller.setSelecting(true);
   await vi.waitFor(() => expect(context.controller.state.selection?.analysis).toBeTruthy());
 }
+
+describe("Claude로 찾기", () => {
+  it("사용자가 켜고 요소를 골랐을 때만 묻는다", async () => {
+    await openAndPick();
+    expect(await context.controller.askStyles("둥근 것")).toEqual({ ok: false, message: null });
+    expect(context.assistant.ask).not.toHaveBeenCalled();
+    context.settings.assistant = true;
+    context.controller.setAssistant(true);
+    expect(await context.controller.askStyles("둥근 것")).toMatchObject({ ok: true, ids: ["pill"] });
+    expect(context.assistant.ask).toHaveBeenCalledTimes(1);
+  });
+
+  it("끄면 묻고 있던 것도 그만둔다", () => {
+    context.controller.setAssistant(false);
+    expect(context.store.update).toHaveBeenCalledWith({ assistant: false });
+    expect(context.assistant.cancel).toHaveBeenCalled();
+  });
+});
 
 describe("열기와 닫기", () => {
   it("열리면 대상 화면을 띄우고 최근 목록에 넣는다", async () => {

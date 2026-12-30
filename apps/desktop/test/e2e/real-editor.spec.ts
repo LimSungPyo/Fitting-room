@@ -1,3 +1,4 @@
+import { styles } from "@fitting-room/catalog";
 import { expect, test } from "./app";
 
 test("실제 카탈로그의 모양을 미리 보여 주고 실제 편집기로 이어서 적용하고 되돌린다", async ({ app }) => {
@@ -5,10 +6,10 @@ test("실제 카탈로그의 모양을 미리 보여 주고 실제 편집기로 
   await app.openProject(app.createProject("shop"));
   const { page, inspector } = app;
   await app.pick("둘러보기");
-  await expect(inspector.getByRole("button", { name: / 적용$/ })).toHaveCount(10);
+  await expect(inspector.getByRole("button", { name: / 적용$/ })).toHaveCount(styles.length);
 
   // @source가 빠지면 클래스만 있고 모양이 없다.
-  const outline = inspector.getByRole("listitem").filter({ hasText: "헤어라인" }).locator("[data-preview] span");
+  const outline = inspector.getByRole("listitem").filter({ has: page.getByText("헤어라인", { exact: true }) }).locator("[data-preview] span");
   await expect(outline).toHaveCSS("border-top-width", "1px");
   await expect(outline).toHaveCSS("padding-left", "24px");
   await app.screenshot("16-real-catalog");

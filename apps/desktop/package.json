@@ -1,7 +1,7 @@
 {
   "name": "@fitting-room/desktop",
   "productName": "Fitting Room",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "화면에서 컴포넌트를 골라 스타일을 입혀 보고 코드에 반영하는 데스크톱 앱",
   "private": true,
   "type": "module",
