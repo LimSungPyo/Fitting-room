@@ -55,7 +55,16 @@ it("취소하면 명령이 띄운 자식까지 끝낸다", async () => {
   const startedAt = Date.now();
   await expect(running).rejects.toThrow("취소");
   expect(Date.now() - startedAt).toBeLessThan(5_000);
-  expect(() => process.kill(childPid, 0)).toThrow();
+  // 끝난 프로세스도 운영체제가 치울 때까지는 잠깐 남아 있다
+  const isGone = () => {
+    try {
+      process.kill(childPid, 0);
+      return false;
+    } catch {
+      return true;
+    }
+  };
+  await expect.poll(isGone, { timeout: 5_000 }).toBe(true);
 });
 
 it("이미 쓰는 포트는 고르지 않는다", async () => {
