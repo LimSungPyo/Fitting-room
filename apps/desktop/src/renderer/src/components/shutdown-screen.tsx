@@ -31,7 +31,7 @@ export function ShutdownScreen() {
               그대로 끄기
             </Button>
           </div>
-          <p className="text-xs text-muted-foreground">그대로 끄면 남은 것은 다음에 앱을 켤 때 정리합니다.</p>
+          <p className="text-xs text-muted-foreground">{failed && "잠시 뒤 앱이 저절로 꺼집니다. "}남은 것은 다음에 앱을 켤 때 정리합니다.</p>
         </>
       )}
     </div>

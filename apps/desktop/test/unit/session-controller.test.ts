@@ -1,9 +1,10 @@
 import type { Analysis, EditResult, PickedElement, Session } from "@fitting-room/contract";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { RecoveryStore } from "../../src/main/recovery-store";
 import type { Services } from "../../src/main/services";
 import { SessionController } from "../../src/main/session-controller";
 import type { AskSavePath } from "../../src/main/session-controller";
@@ -48,11 +49,12 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function setup() {
+function setup(userData: string) {
   const runner = {
     open: vi.fn<Services["runner"]["open"]>(async () => session),
     close: vi.fn(async () => undefined as void),
     cleanupLeftovers: vi.fn(async () => ({ removed: [] as string[] })),
+    closeAll: vi.fn(async () => undefined as void),
   };
   let applied = false;
   const editor = {
@@ -89,6 +91,7 @@ function setup() {
     layout: { leftWidth: 1, leftCollapsed: false, bottomHeight: 1, bottomCollapsed: false },
   };
   const store = { settings, recents: [], update: vi.fn(), addRecent: vi.fn(), removeRecent: vi.fn() };
+  const recovery = new RecoveryStore(userData);
   const askSavePath = vi.fn<AskSavePath>(async () => null);
   const events: AppEvent[] = [];
   const style = { id: "pill", kind: "button", name: "알약", description: "", className: "", tags: [], source: { origin: "original" } } as const;
@@ -96,17 +99,21 @@ function setup() {
     { runner, editor, styles: [{ ...style, tags: [] }], createPicker: () => picker },
     target,
     store,
+    recovery,
     (event) => events.push(event),
     askSavePath,
   );
   const notices = () => events.flatMap((event) => (event.type === "notice" ? [event.notice.text] : []));
-  return { controller, runner, editor, picker, target, store, askSavePath, notices };
+  return { controller, runner, editor, picker, target, store, recovery, askSavePath, notices };
 }
 
 let context: ReturnType<typeof setup>;
+let userData: string;
 beforeEach(() => {
-  context = setup();
+  userData = mkdtempSync(join(tmpdir(), "fitting-room-user-data-"));
+  context = setup(userData);
 });
+afterEach(() => rmSync(userData, { recursive: true, force: true }));
 
 async function openAndPick() {
   await context.controller.open("/shop");
@@ -340,6 +347,48 @@ describe("실제 picker의 결과", () => {
   });
 });
 
+describe("종료", () => {
+  it("앱이 모르는 세션까지 closeAll로 정리하고, 그것이 실패하면 알린다", async () => {
+    context.runner.closeAll.mockRejectedValueOnce(new Error("컨테이너가 남았습니다."));
+    expect(await context.controller.shutdown()).toBe(false);
+    expect(context.controller.state.shutdown).toEqual({ status: "failed", message: "컨테이너가 남았습니다." });
+    expect(await context.controller.shutdown()).toBe(true);
+    expect(context.runner.closeAll).toHaveBeenCalledTimes(2);
+  });
+
+  it("정리가 끝나지 않으면 제한 시간 뒤에 실패로 알린다", async () => {
+    context.runner.closeAll.mockReturnValueOnce(new Promise(() => undefined));
+    expect(await context.controller.shutdown(20)).toBe(false);
+    expect(context.controller.state.shutdown?.message).toContain("너무 오래");
+  });
+
+  it("취소하다 정리에 실패한 이유는 runner가 보낸 이벤트로 알린다", async () => {
+    context.runner.open.mockImplementationOnce(
+      (_dir, onEvent, signal) =>
+        new Promise((_resolve, reject) =>
+          signal!.addEventListener("abort", () => {
+            onEvent({ type: "phase", phase: "failed", message: "다 지우지 못했습니다." });
+            reject(new DOMException("취소했습니다.", "AbortError"));
+          }),
+        ),
+    );
+    void context.controller.open("/shop");
+    await vi.waitFor(() => expect(context.runner.open).toHaveBeenCalled());
+    await context.controller.closeProject();
+    expect(context.notices()).toEqual(["다 지우지 못했습니다."]);
+    expect(context.controller.state.project).toBeNull();
+  });
+
+  it("실패한 명령의 원래 출력은 로그에 겹치지 않게 남긴다", async () => {
+    context.runner.open.mockImplementationOnce(async (_dir, onEvent) => {
+      onEvent({ type: "log", stream: "stderr", line: "한 줄" });
+      throw Object.assign(new Error("빌드 실패"), { detail: "한 줄\n두 줄\n" });
+    });
+    await context.controller.open("/shop");
+    expect(context.controller.logs.map((item) => item.line)).toEqual(["한 줄", "두 줄"]);
+  });
+});
+
 describe("변경 보호", () => {
   let dir: string;
   beforeEach(async () => {
@@ -413,5 +462,81 @@ describe("변경 보호", () => {
   it("전부 되돌렸으면 묻지 않는다", async () => {
     await context.controller.undo();
     expect(await context.controller.confirmClose("quit")).toBe(true);
+  });
+
+  describe("복구본", () => {
+    /** 앱이 다시 켜졌을 때 보이는 것 */
+    const nextLaunch = () => setup(userData);
+
+    it("적용할 때마다 남기고, 전부 되돌리면 지우고, 다시 적용하면 또 남긴다", async () => {
+      const [item] = context.recovery.list();
+      expect(item).toMatchObject({ originalDir: dir, fileCount: 1 });
+      expect(context.recovery.read(item!.id).patch).toContain("+0\n");
+      await context.controller.undo();
+      expect(context.recovery.list()).toEqual([]);
+      context.editor.changes.mockResolvedValue(edit.files);
+      await context.controller.redo();
+      expect(context.recovery.list()).toHaveLength(1);
+    });
+
+    it.each(["save", "discard"] as const)("닫을 때 %s를 고르면 지운다", async (decision) => {
+      context.askSavePath.mockResolvedValueOnce(join(dir, "a.patch"));
+      const closing = context.controller.closeProject();
+      await asked();
+      expect(context.recovery.list()).toHaveLength(1);
+      context.controller.answerClosePrompt(decision);
+      await closing;
+      expect(context.recovery.list()).toEqual([]);
+    });
+
+    it("앱을 끌 때 저장하지 않기로 했으면 정리에 실패해도 다시 묻지 않는다", async () => {
+      context.runner.close.mockRejectedValue(new Error("Docker 응답 없음"));
+      expect(await context.controller.shutdown()).toBe(false);
+      expect(nextLaunch().controller.state.recoveries).toEqual([]);
+    });
+
+    it("다음 실행에서 git apply로 적용되는 파일로 저장하고, 저장한 뒤에 지운다", async () => {
+      const next = nextLaunch();
+      const { id } = next.controller.state.recoveries[0]!;
+      await next.controller.saveRecovery(id);
+      next.askSavePath.mockResolvedValueOnce("/없는/폴더/a.patch");
+      await next.controller.saveRecovery(id);
+      expect(next.notices()[0]).toContain("저장하지 못했습니다");
+      expect(next.recovery.list()).toHaveLength(1);
+
+      const file = join(dir, "a.patch");
+      next.askSavePath.mockResolvedValueOnce(file);
+      await next.controller.saveRecovery(id);
+      expect(next.controller.state.recoveries).toEqual([]);
+      expect(next.recovery.list()).toEqual([]);
+      writeFileSync(join(dir, "a.tsx"), edit.files[0]!.before);
+      execFileSync("git", ["apply", file], { cwd: dir });
+      expect(readFileSync(join(dir, "a.tsx"), "utf8")).toBe(edit.files[0]!.after);
+    });
+
+    it("버리면 지우고, 다른 프로젝트를 열고 닫아도 버리기 전에는 남는다", async () => {
+      const next = nextLaunch();
+      await next.controller.open("/other");
+      await next.controller.closeProject();
+      expect(next.recovery.list()).toHaveLength(1);
+      next.controller.discardRecovery(next.controller.state.recoveries[0]!.id);
+      expect(next.recovery.list()).toEqual([]);
+    });
+
+    it("남기지 못하면 알리고, 깨진 파일은 건너뛰되 지우지 않는다", async () => {
+      rmSync(join(userData, "recovery"), { recursive: true });
+      writeFileSync(join(userData, "recovery"), "");
+      await context.controller.undo();
+      context.editor.changes.mockResolvedValue(edit.files);
+      await context.controller.redo();
+      expect(context.notices().some((text) => text.includes("복구본을 남기지 못했습니다"))).toBe(true);
+
+      rmSync(join(userData, "recovery"));
+      mkdirSync(join(userData, "recovery"));
+      const broken = join(userData, "recovery", "x.json");
+      writeFileSync(broken, "{");
+      expect(nextLaunch().controller.state.recoveries).toEqual([]);
+      expect(existsSync(broken)).toBe(true);
+    });
   });
 });

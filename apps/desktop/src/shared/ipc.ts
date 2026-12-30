@@ -36,6 +36,15 @@ export interface RecentProject {
   missing: boolean;
 }
 
+/** 앱이 갑자기 꺼져 저장하지 못한 변경 */
+export interface RecoveryItem {
+  id: string;
+  name: string;
+  originalDir: string;
+  savedAt: number;
+  fileCount: number;
+}
+
 export interface ProjectState {
   name: string;
   originalDir: string;
@@ -72,6 +81,7 @@ export interface AppState {
   /** 되돌리지 않은 변경이 있어 닫아도 되는지 묻는 중 */
   closePrompt: { reason: CloseReason; fileCount: number; saving: boolean } | null;
   recents: RecentProject[];
+  recoveries: RecoveryItem[];
   settings: Settings;
   shutdown: { status: "cleaning" | "failed"; message: string | null } | null;
 }
@@ -129,6 +139,8 @@ export interface FittingRoomApi {
   undo(): Promise<void>;
   redo(): Promise<void>;
   savePatch(): Promise<void>;
+  saveRecovery(id: string): Promise<void>;
+  discardRecovery(id: string): Promise<void>;
   answerClosePrompt(decision: CloseDecision): Promise<void>;
   reloadTarget(): Promise<void>;
   setDevice(device: DeviceId): Promise<void>;
@@ -159,6 +171,8 @@ export const API_METHODS = [
   "undo",
   "redo",
   "savePatch",
+  "saveRecovery",
+  "discardRecovery",
   "answerClosePrompt",
   "reloadTarget",
   "setDevice",

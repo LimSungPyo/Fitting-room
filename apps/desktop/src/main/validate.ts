@@ -29,6 +29,8 @@ export const inputSchemas = {
   undo: none,
   redo: none,
   savePatch: none,
+  saveRecovery: z.uuid(),
+  discardRecovery: z.uuid(),
   answerClosePrompt: z.enum(["save", "discard", "cancel"]),
   reloadTarget: none,
   setDevice: deviceSchema,

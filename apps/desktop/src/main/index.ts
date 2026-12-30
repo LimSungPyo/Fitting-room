@@ -5,12 +5,16 @@ import { API_METHODS, channelOf, EVENT_CHANNEL } from "../shared/ipc";
 import type { AppEvent, CommandId, FittingRoomApi } from "../shared/ipc";
 import { APP_ORIGIN, applyDevPolicy, registerAppScheme, serveApp } from "./app-protocol";
 import { installMenu } from "./menu";
+import { RecoveryStore } from "./recovery-store";
 import { createServices } from "./services";
 import { SessionController } from "./session-controller";
 import { SettingsStore } from "./settings-store";
 import { commandForInput } from "./shortcuts";
 import { TargetView } from "./target-view";
 import { inputSchemas } from "./validate";
+
+// 정리에 실패한 채 아무도 답하지 않아도 앱은 꺼져야 한다. 남은 것은 다음 실행 때 정리한다.
+const AUTO_QUIT_MS = Number((app.isPackaged ? undefined : process.env["FITTING_ROOM_AUTO_QUIT_MS"]) ?? 30_000);
 
 const devUrl = app.isPackaged ? undefined : process.env["ELECTRON_RENDERER_URL"];
 // 전용 주소는 URL.origin이 "null"이라 프로토콜과 호스트를 직접 견준다.
@@ -57,6 +61,8 @@ function run(): void {
   const window = createWindow();
   const services = createServices();
   const store = new SettingsStore(app.getPath("userData"));
+  const recovery = new RecoveryStore(app.getPath("userData"));
+  let autoQuit: ReturnType<typeof setTimeout> | undefined;
   let covered = false;
   let quit: "idle" | "cleaning" | "failed" | "done" = "idle";
 
@@ -95,7 +101,7 @@ function run(): void {
     onBlocked: (message) => controller.notify("error", message),
     onInput: (input) => onInput(input, "target"),
   });
-  const controller = new SessionController(services, target, store, emit, async (defaultPath) => {
+  const controller = new SessionController(services, target, store, recovery, emit, async (defaultPath) => {
     const result = await dialog.showSaveDialog(window, {
       title: "패치 저장",
       buttonLabel: "저장",
@@ -113,14 +119,25 @@ function run(): void {
     runCommand(command, from);
   });
 
+  const finishQuit = () => {
+    quit = "done";
+    app.quit();
+  };
   const shutdown = async () => {
     if (quit === "cleaning" || quit === "done") return;
     if (window.isMinimized()) window.restore();
     if (!(await controller.confirmClose("quit"))) return;
+    clearTimeout(autoQuit);
     quit = "cleaning";
     target.setCovered(true);
-    quit = (await controller.shutdown()) ? "done" : "failed";
-    if (quit === "done") app.quit();
+    const cleaned = await controller.shutdown();
+    // 기다리는 동안 "그대로 끄기"를 골랐으면 이미 꺼지는 중이다.
+    if (quit !== "cleaning") return;
+    if (cleaned) finishQuit();
+    else {
+      quit = "failed";
+      autoQuit = setTimeout(finishQuit, AUTO_QUIT_MS);
+    }
   };
 
   const handlers: { [Method in keyof FittingRoomApi]: FittingRoomApi[Method] } = {
@@ -151,6 +168,8 @@ function run(): void {
     undo: () => controller.undo(),
     redo: () => controller.redo(),
     savePatch: async () => void controller.savePatch(),
+    saveRecovery: async (id) => void controller.saveRecovery(id),
+    discardRecovery: async (id) => controller.discardRecovery(id),
     answerClosePrompt: async (decision) => controller.answerClosePrompt(decision),
     reloadTarget: async () => controller.reloadTarget(),
     setDevice: async (device) => {
@@ -168,9 +187,7 @@ function run(): void {
     retryShutdown: shutdown,
     forceQuit: async () => {
       // 정리가 끝나지 않았을 때만 허용한다. 남은 것은 다음 실행 때 cleanupLeftovers가 지운다.
-      if (quit === "idle") return;
-      quit = "done";
-      app.quit();
+      if (quit !== "idle") finishQuit();
     },
   };
   for (const method of API_METHODS) {

@@ -1,6 +1,7 @@
 import { FolderOpen, X } from "lucide-react";
 import { api } from "@/api";
 import { useStore } from "@/store";
+import { RecoveryList } from "./recovery-list";
 import { Shortcut } from "./shortcut";
 import { Button } from "./ui/button";
 
@@ -9,6 +10,7 @@ export function StartScreen() {
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto w-full max-w-xl px-6 pt-[14vh] pb-10">
+        <RecoveryList />
         <h1 className="text-xl font-semibold">프로젝트 열기</h1>
         <p className="mt-1.5 text-muted-foreground">
           Docker Compose로 띄우는 React 프로젝트 폴더를 고르세요. 원본은 그대로 두고 따로 만든 사본에서 실행합니다.

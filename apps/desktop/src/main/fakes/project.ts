@@ -42,7 +42,7 @@ export default function HomePage() {
 `;
 
 export function createFakeProject(): string {
-  const dir = mkdtempSync(join(tmpdir(), "fitting-room-fake-"));
+  const dir = mkdtempSync(join(process.env["FITTING_ROOM_FAKE_ROOT"] ?? tmpdir(), "fitting-room-fake-"));
   mkdirSync(join(dir, "src/ui"), { recursive: true });
   mkdirSync(join(dir, "app"), { recursive: true });
   writeFileSync(join(dir, "tsconfig.json"), TSCONFIG);

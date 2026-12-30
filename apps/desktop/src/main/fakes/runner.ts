@@ -3,7 +3,8 @@ import { createServer } from "node:http";
 import type { Server } from "node:http";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
-import type { Runner, RunnerEvent, Session, SessionPhase } from "@fitting-room/contract";
+import type { RunnerEvent, Session, SessionPhase } from "@fitting-room/contract";
+import type { FittingRunner } from "@fitting-room/runner";
 import { createFakeProject, renderPage } from "./project";
 
 const FIRST_PORT = 46_000;
@@ -42,10 +43,10 @@ async function listen(server: Server): Promise<number> {
   throw new Error("비어 있는 포트를 찾지 못했습니다.");
 }
 
-export function createFakeRunner(): Runner {
+export function createFakeRunner(): FittingRunner {
   const sessions = new Map<string, { server: Server; projectDir: string }>();
 
-  return {
+  const runner: FittingRunner = {
     async open(dir, onEvent, signal) {
       record("open");
       const pause = async (ms: number) => {
@@ -110,6 +111,7 @@ export function createFakeRunner(): Runner {
       const session = sessions.get(sessionId);
       if (!session) return;
       record("close:start");
+      if (process.env["FITTING_ROOM_FAKE_CLOSE_FAILS"] === "1") throw new Error("Docker가 응답하지 않습니다.");
       await wait(stepMs());
       session.server.closeAllConnections();
       await new Promise((resolve) => session.server.close(resolve));
@@ -122,5 +124,10 @@ export function createFakeRunner(): Runner {
       record("cleanupLeftovers");
       return { removed: [] };
     },
+
+    async closeAll() {
+      await Promise.all([...sessions.keys()].map((id) => runner.close(id)));
+    },
   };
+  return runner;
 }

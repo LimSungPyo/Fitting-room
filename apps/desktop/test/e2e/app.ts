@@ -6,7 +6,8 @@ import { _electron, test as base, expect } from "@playwright/test";
 import type { ElectronApplication, Page } from "@playwright/test";
 
 const APP_DIR = join(import.meta.dirname, "../..");
-const TARGET_URL = /^http:\/\/localhost:46\d{3}\/$/;
+// 실제 runner는 운영체제가 주는 빈 포트를 쓰므로 번호를 가리지 않는다.
+const TARGET_URL = /^http:\/\/localhost:\d+\/$/;
 /** 지정하면 주요 상태의 화면을 여기에 남긴다. 저장소에는 넣지 않는다. */
 const SCREENS_DIR = process.env["FITTING_ROOM_SCREENS"];
 
@@ -25,7 +26,10 @@ export class TestApp {
       args: [APP_DIR, `--user-data-dir=${join(this.root, "user-data")}`],
       env: {
         ...(process.env as Record<string, string>),
-        FITTING_ROOM_FAKES: "picker,editor",
+        FITTING_ROOM_FAKES: "runner,picker,editor",
+        // 어떤 시험도 사용자의 ~/.fitting-room을 쓰지 않게 한다.
+        FITTING_ROOM_DATA_DIR: join(this.root, "data"),
+        FITTING_ROOM_FAKE_ROOT: this.root,
         FITTING_ROOM_FAKE_EVENTS: this.#events,
         FITTING_ROOM_FAKE_STEP_MS: "250",
         ...env,
@@ -39,6 +43,13 @@ export class TestApp {
       nativeTheme.themeSource = source;
     }, theme);
     await expect(this.page.getByRole("contentinfo")).toBeVisible();
+  }
+
+  /** 앱이 정리할 틈 없이 죽은 상황을 만든다. */
+  async kill(): Promise<void> {
+    const closed = this.electron.waitForEvent("close");
+    this.electron.process().kill("SIGKILL");
+    await closed;
   }
 
   get events(): string[] {

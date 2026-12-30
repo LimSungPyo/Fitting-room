@@ -11,7 +11,7 @@ test("실제 picker·editor·catalog로 Next 화면의 버튼을 고르고, 바�
   try {
     const pathMappings = ["app", "src"].map((name) => ({ container: join(shop.projectDir, name), project: name }));
     await app.launch({
-      FITTING_ROOM_FAKES: "",
+      FITTING_ROOM_FAKES: "runner",
       FITTING_ROOM_FAKE_SESSION: JSON.stringify({ projectDir: shop.projectDir, url: shop.url, pathMappings }),
     });
     const { page, inspector } = app;

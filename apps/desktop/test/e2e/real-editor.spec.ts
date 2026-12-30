@@ -1,7 +1,7 @@
 import { expect, test } from "./app";
 
 test("실제 카탈로그의 모양을 미리 보여 주고 실제 편집기로 이어서 적용하고 되돌린다", async ({ app }) => {
-  await app.launch({ FITTING_ROOM_FAKES: "picker" });
+  await app.launch({ FITTING_ROOM_FAKES: "runner,picker" });
   await app.openProject(app.createProject("shop"));
   const { page, inspector } = app;
   await app.pick("둘러보기");
@@ -31,7 +31,7 @@ test("실제 카탈로그의 모양을 미리 보여 주고 실제 편집기로 
 
 test("실제 picker가 코드 위치를 찾지 못하면 이유를 보여 주고 적용을 막는다", async ({ app }) => {
   // 가짜 페이지는 React로 그리지 않아서 어떤 요소의 위치도 알 수 없다.
-  await app.launch({ FITTING_ROOM_FAKES: "" });
+  await app.launch({ FITTING_ROOM_FAKES: "runner" });
   await app.openProject(app.createProject("shop"));
   expect(await app.inTarget("typeof window.__fittingRoomPicker")).toBe("object");
   await app.pick("둘러보기");

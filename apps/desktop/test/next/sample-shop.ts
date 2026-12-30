@@ -34,7 +34,7 @@ async function stopGroup(server: ChildProcess): Promise<void> {
   await closed;
 }
 
-/** 아직 없는 실제 runner 대신 샘플 사본을 Docker 없이 띄운다. */
+/** 이미지 빌드를 기다리지 않도록 샘플 사본을 Docker 없이 띄운다. */
 export async function startSampleShop(root: string): Promise<SampleShop> {
   const base = realpathSync(root);
   const originalDir = join(base, "repo", "examples", "sample-shop");
