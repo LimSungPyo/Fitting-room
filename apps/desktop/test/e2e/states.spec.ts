@@ -34,6 +34,14 @@ test("고를 수 없는 범위는 이유를 보여 주고, 버튼이 아니면 �
   await expect(app.page.locator(".monaco-diff-editor")).not.toContainText("hidden lines");
   await app.screenshot("09-applied-light");
 
+  // 넓은 범위를 고른 뒤 그 범위를 못 쓰는 요소를 고르면, 다른 범위로 바꾸지 않고 다시 묻는다.
+  await app.pick("둘러보기");
+  await inspector.getByRole("radio", { name: /같은 종류 전부/ }).click();
+  await app.pick("다시 담기");
+  await expect(inspector).toContainText("위에서 적용 범위를 먼저 고르세요.");
+  await expect(inspector.getByRole("radio", { checked: true })).toHaveCount(0);
+  await expect(inspector.getByRole("button", { name: "잉크 외곽선 적용" })).toBeDisabled();
+
   await app.pick("오늘의 원두");
   await expect(inspector).toContainText("무엇인지 알 수 없는 요소");
   await expect(inspector.getByRole("button", { name: / 적용$/ })).toHaveCount(0);
@@ -47,7 +55,7 @@ test("선택 모드는 대상 화면의 Esc로 끝난다", async ({ app }) => {
   const button = app.page.getByRole("button", { name: "고르는 중" });
   await app.press("target", "c", [MOD, "shift"]);
   await expect(button).toBeVisible();
-  await expect.poll(() => app.inTarget("Boolean(window.__fakePicker)")).toBe(true);
+  await app.waitForPicking();
   await app.press("target", "Escape");
   await expect(button).toBeHidden();
 });
@@ -124,7 +132,7 @@ test("앱 화면은 CSP로 바깥 스크립트를 막고 잘못된 입력을 거
   expect(rejected).toEqual([true, true, true, true]);
 });
 
-test("여는 도중 앱을 꺼도 다 열린 뒤 정리하고 끝난다", async ({ app }) => {
+test("여는 도중 앱을 끄면 하던 일을 멈추고 정리한 뒤 끝난다", async ({ app }) => {
   await app.launch();
   await app.stubFolderDialog(app.createProject("shop"));
   await app.page.getByRole("button", { name: /^폴더 열기/ }).click();
@@ -133,5 +141,20 @@ test("여는 도중 앱을 꺼도 다 열린 뒤 정리하고 끝난다", async 
   await app.electron.evaluate(({ app: electronApp }) => electronApp.quit());
   await expect(app.page.getByRole("heading", { name: "정리 중" })).toBeVisible();
   await closed;
-  expect(app.events).toEqual(["cleanupLeftovers", "open", "close:start", "close:done"]);
+  expect(app.events).toEqual(["cleanupLeftovers", "open", "open:aborted"]);
+});
+
+test("여는 도중 취소하면 시작 화면으로 돌아오고 다시 열 수 있다", async ({ app }) => {
+  await app.launch({ FITTING_ROOM_FAKE_STEP_MS: "600" });
+  const { page } = app;
+  await app.stubFolderDialog(app.createProject("shop"));
+  await page.getByRole("button", { name: /^폴더 열기/ }).click();
+  await page.getByRole("button", { name: "취소" }).click();
+  await expect(page.getByRole("heading", { name: "실행 환경을 정리하고 있습니다" })).toBeVisible();
+  await app.screenshot("14-canceling");
+  await expect(page.getByRole("heading", { name: "프로젝트 열기" })).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(app.events).toEqual(["cleanupLeftovers", "open", "open:aborted"]);
+  await page.getByRole("button", { name: /^폴더 열기/ }).click();
+  await expect(page.getByText("실행 중", { exact: true })).toBeVisible();
 });

@@ -1,20 +1,27 @@
+import { randomUUID } from "node:crypto";
+import { writeFile } from "node:fs/promises";
 import { basename } from "node:path";
 import type { ApplyScope, PickedElement, RunnerEvent, Session } from "@fitting-room/contract";
 import type {
   AppEvent,
   AppState,
+  CloseDecision,
+  CloseReason,
   LayoutSettings,
   DeviceId,
   LogLine,
   Notice,
   ProjectState,
 } from "../shared/ipc";
+import { createPatch, repositoryPrefix } from "./patch";
+import type { RecoveryStore } from "./recovery-store";
 import { remapPicked } from "./remap";
 import type { Picker, Services } from "./services";
 import type { SettingsStore } from "./settings-store";
 
 const MAX_LOG_LINES = 5000;
 const LOG_FLUSH_MS = 50;
+const SHUTDOWN_LIMIT_MS = 60_000;
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 /** 대상 화면을 다루는 데 필요한 만큼만 뽑은 모양. 테스트에서는 Electron 없이 바꿔 끼운다. */
@@ -27,7 +34,12 @@ export interface TargetPort {
   evaluate(code: string): Promise<unknown>;
 }
 
+/** 저장할 곳을 사용자에게 묻는다. 취소하면 null */
+export type AskSavePath = (defaultName: string) => Promise<string | null>;
+
 type StorePort = Pick<SettingsStore, "settings" | "recents" | "update" | "addRecent" | "removeRecent">;
+
+type RecoveryPort = Pick<RecoveryStore, "save" | "read" | "remove" | "list">;
 
 // 포커스된 요소의 가운데 좌표. 키보드로 요소를 고를 때 쓴다.
 const FOCUSED_POINT = `(() => {
@@ -37,14 +49,28 @@ const FOCUSED_POINT = `(() => {
   return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
 })()`;
 
+const isAbort = (error: unknown): boolean => error instanceof Error && error.name === "AbortError";
+
 const messageOf = (error: unknown): string =>
   error instanceof Error && error.message ? error.message : "알 수 없는 오류가 났습니다.";
+
+const NOT_LOCATED = "원본 위치를 찾지 못했습니다. 화면을 새로 고친 뒤 다시 골라 주세요.";
+
+/**
+ * 편집기에는 확인된 위치만 넘긴다. 정의나 쓴 자리를 모르면 null이다.
+ * 더 바깥쪽을 모르면 거기서 끊는다. 건너뛰면 엉뚱한 바깥 요소를 쓴 자리로 볼 수 있다.
+ */
+function locatedChain(picked: PickedElement): PickedElement | null {
+  const unknown = picked.chain.findIndex((item) => item.location === null);
+  if (picked.chain.length === 0 || unknown === 0 || unknown === 1) return null;
+  return unknown < 0 ? picked : { ...picked, chain: picked.chain.slice(0, unknown) };
+}
 
 const EMPTY_SESSION_STATE = {
   target: { loading: false, error: null },
   selecting: false,
   selection: null,
-  highlighting: false,
+  highlighted: null,
   applied: null,
   busy: null,
   changes: [],
@@ -56,13 +82,19 @@ export class SessionController {
   readonly #services: Services;
   readonly #target: TargetPort;
   readonly #store: StorePort;
+  readonly #recovery: RecoveryPort;
   readonly #emit: (event: AppEvent) => void;
+  readonly #askSavePath: AskSavePath;
 
   #state: AppState;
   #session: Session | null = null;
+  #recoveryId = randomUUID();
   #picker: Picker | null = null;
   #opening: Promise<void> | null = null;
-  #cancelOpening = false;
+  #abort: AbortController | null = null;
+  #answerPrompt: ((decision: CloseDecision) => void) | null = null;
+  #confirming = false;
+  #savingPatch = false;
   #cleanup: Promise<void> = Promise.resolve();
   #editing: Promise<void> | null = null;
   #shuttingDown = false;
@@ -70,6 +102,7 @@ export class SessionController {
   #redoDepth = 0;
   #pickToken = 0;
   #analysisToken = 0;
+  #highlightToken = 0;
 
   #logs: LogLine[] = [];
   #pendingLogs: LogLine[] = [];
@@ -80,16 +113,22 @@ export class SessionController {
     services: Services,
     target: TargetPort,
     store: StorePort,
+    recovery: RecoveryPort,
     emit: (event: AppEvent) => void,
+    askSavePath: AskSavePath,
   ) {
     this.#services = services;
     this.#target = target;
     this.#store = store;
+    this.#recovery = recovery;
     this.#emit = emit;
+    this.#askSavePath = askSavePath;
     this.#state = {
       project: null,
       ...EMPTY_SESSION_STATE,
+      closePrompt: null,
       recents: store.recents,
+      recoveries: recovery.list(),
       settings: store.settings,
       shutdown: null,
     };
@@ -108,7 +147,7 @@ export class SessionController {
     this.#cleanup = this.#services.runner.cleanupLeftovers().then(
       ({ removed }) => {
         if (removed.length > 0) {
-          this.notify("info", `지난번에 남은 실행 환경 ${removed.length}개를 정리했습니다.`);
+          this.notify("info", `지난번에 남은 실행 자원 ${removed.length}개를 정리했습니다.`);
         }
       },
       (error: unknown) => {
@@ -117,21 +156,37 @@ export class SessionController {
     );
   }
 
-  /** 정리가 끝나면 true. 실패하면 이유를 상태에 남기고 false */
-  async shutdown(): Promise<boolean> {
+  /**
+   * 정리가 끝나면 true. 실패하거나 제한 시간을 넘기면 이유를 상태에 남기고 false.
+   * 변경을 저장할지는 confirmClose로 먼저 묻고 부른다.
+   */
+  async shutdown(limitMs = SHUTDOWN_LIMIT_MS): Promise<boolean> {
     this.#shuttingDown = true;
     if (this.#session || this.#opening) {
-      const message = this.#opening ? "시작하던 작업이 멈추는 대로 정리합니다." : null;
+      const message = this.#opening ? "시작하던 작업을 멈추고 정리하고 있습니다. 끝나면 앱이 꺼집니다." : null;
       this.#set({ shutdown: { status: "cleaning", message } });
     }
-    try {
+    this.#abort?.abort();
+    this.#dropRecovery();
+    const clean = async () => {
       await this.#cleanup;
       await this.#opening;
       await this.#closeSession();
+      // 여는 도중 실패해 앱이 모르는 세션까지 정리한다.
+      await this.#services.runner.closeAll();
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const limit = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error("정리가 너무 오래 걸립니다. Docker가 응답하는지 확인해 주세요.")), limitMs);
+    });
+    try {
+      await Promise.race([clean(), limit]);
       return true;
     } catch (error) {
       this.#set({ shutdown: { status: "failed", message: messageOf(error) } });
       return false;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -142,9 +197,14 @@ export class SessionController {
       this.notify("info", "다른 프로젝트를 여는 중입니다. 끝난 뒤 다시 열어 주세요.");
       return;
     }
-    this.#cancelOpening = false;
-    this.#opening = this.#open(dir).finally(() => {
+    // 물을 것이 없으면 기다리지 않는다. 기다리는 틈에 온 취소나 종료를 놓치지 않기 위해서다.
+    if (this.#session) {
+      if (!(await this.confirmClose("open")) || this.#opening || this.#shuttingDown) return;
+    }
+    this.#abort = new AbortController();
+    this.#opening = this.#open(dir, this.#abort.signal).finally(() => {
       this.#opening = null;
+      this.#abort = null;
     });
     await this.#opening;
   }
@@ -156,12 +216,12 @@ export class SessionController {
 
   async closeProject(): Promise<void> {
     if (this.#opening) {
-      // 계약에는 여는 도중 멈추는 방법이 없어, 다 열린 뒤 곧바로 닫는다.
-      this.#cancelOpening = true;
-      this.#setProject({ message: "시작하던 작업이 멈추는 대로 정리합니다." });
+      this.#abort?.abort();
+      this.#setProject({ phase: "stopping", message: null });
       await this.#opening;
       return;
     }
+    if (!(await this.confirmClose("close")) || this.#opening || this.#shuttingDown) return;
     try {
       await this.#closeSession();
       this.#set({ project: null });
@@ -175,7 +235,7 @@ export class SessionController {
     this.#set({ recents: this.#store.recents });
   }
 
-  async #open(dir: string): Promise<void> {
+  async #open(dir: string, signal: AbortSignal): Promise<void> {
     try {
       await this.#closeSession();
     } catch (error) {
@@ -197,9 +257,13 @@ export class SessionController {
     });
     try {
       await this.#cleanup;
-      const session = await this.#services.runner.open(dir, (event) => this.#onRunnerEvent(event));
+      signal.throwIfAborted();
+      const onEvent = (event: RunnerEvent) => this.#onRunnerEvent(event, signal);
+      const session = await this.#services.runner.open(dir, onEvent, signal);
       this.#session = session;
-      if (this.#cancelOpening || this.#shuttingDown) {
+      this.#recoveryId = randomUUID();
+      if (signal.aborted) {
+        // 중단이 다 열린 순간과 겹치면 세션이 그대로 올 수 있다.
         await this.#closeSession();
         this.#set({ project: null });
         return;
@@ -223,8 +287,13 @@ export class SessionController {
         originalHasUncommittedChanges: session.originalHasUncommittedChanges,
       });
     } catch (error) {
-      if (this.#cancelOpening && !this.#session) this.#set({ project: null });
-      else this.#failProject(error);
+      if (signal.aborted && !this.#session) {
+        this.#set({ project: null });
+        if (!isAbort(error)) this.notify("error", `취소한 뒤 다 정리하지 못했습니다. ${messageOf(error)}`);
+        return;
+      }
+      this.#logDetail(error);
+      this.#failProject(error);
     }
   }
 
@@ -232,6 +301,7 @@ export class SessionController {
     await this.#editing;
     const session = this.#session;
     if (!session) return;
+    this.#dropRecovery();
     this.#pickToken += 1;
     this.#analysisToken += 1;
     this.#setProject({ phase: "stopping", message: null });
@@ -245,14 +315,24 @@ export class SessionController {
     this.#session = null;
   }
 
-  #onRunnerEvent(event: RunnerEvent): void {
+  #onRunnerEvent(event: RunnerEvent, signal: AbortSignal): void {
     if (event.type === "log") {
       this.#addLog(event.stream, event.line);
       return;
     }
-    // 준비 완료와 실패는 open()의 결과로 판단한다. 이벤트가 먼저 와도 화면을 바꾸지 않는다.
-    if (event.phase === "ready" || event.phase === "failed" || this.#cancelOpening) return;
+    // 취소하다 정리에 실패해도 open()은 AbortError로 끝나므로 이유는 여기서만 알 수 있다.
+    if (event.phase === "failed" && signal.aborted && event.message) this.notify("error", event.message);
+    // 준비 완료, 실패, 정리 끝은 open()과 close()의 결과로 판단한다. 이벤트가 먼저 와도 화면을 바꾸지 않는다.
+    if (["ready", "failed", "stopped"].includes(event.phase) || signal.aborted) return;
     this.#setProject({ phase: event.phase, message: event.message ?? null });
+  }
+
+  /** 화면에는 짧은 이유만 보여 주고, 명령의 원래 출력은 로그에 남긴다. */
+  #logDetail(error: unknown): void {
+    const detail = error instanceof Error && "detail" in error ? error.detail : undefined;
+    if (typeof detail !== "string") return;
+    const known = new Set(this.#logs.map((item) => item.line));
+    for (const line of detail.split(/\r?\n/)) if (line && !known.has(line)) this.#addLog("stderr", line);
   }
 
   #failProject(error: unknown, prefix = ""): void {
@@ -262,6 +342,132 @@ export class SessionController {
       failedPhase: phase,
       message: `${prefix} ${messageOf(error)}`.trim(),
     });
+  }
+
+  // ── 변경 보호 ───────────────────────────────────────
+  /** 되돌리지 않은 변경이 있으면 묻는다. 닫아도 되면 true */
+  async confirmClose(reason: CloseReason): Promise<boolean> {
+    if (this.#confirming) return false;
+    this.#confirming = true;
+    try {
+      await this.#editing;
+      const fileCount = await this.#countUnsaved();
+      if (fileCount === 0) return true;
+      // 대상 페이지가 멈춰 있어도 닫을 수 있어야 하므로 페이지의 답은 기다리지 않는다.
+      void this.setSelecting(false);
+      const decision = await new Promise<CloseDecision>((resolve) => {
+        this.#answerPrompt = resolve;
+        this.#set({ closePrompt: { reason, fileCount, saving: false } });
+        this.#target.focusApp();
+      });
+      if (decision !== "save") return decision === "discard";
+      this.#set({ closePrompt: { reason, fileCount, saving: true } });
+      return await this.savePatch();
+    } finally {
+      this.#answerPrompt = null;
+      this.#confirming = false;
+      if (this.#state.closePrompt) this.#set({ closePrompt: null });
+    }
+  }
+
+  answerClosePrompt(decision: CloseDecision): void {
+    this.#answerPrompt?.(decision);
+    this.#answerPrompt = null;
+  }
+
+  /** 저장했으면 true. 저장 창을 취소하거나 실패하면 false */
+  async savePatch(): Promise<boolean> {
+    const session = this.#session;
+    const project = this.#state.project;
+    if (!session || project?.phase !== "ready" || this.#savingPatch) return false;
+    this.#savingPatch = true;
+    try {
+      await this.#editing;
+      const files = await this.#services.editor.changes(session.projectDir);
+      if (files.length === 0) throw new Error("저장할 변경이 없습니다.");
+      const patch = createPatch(files, await repositoryPrefix(session.originalDir));
+      const path = await this.#askSavePath(`${project.name}-fitting-room.patch`);
+      if (!path) return false;
+      await this.#writePatch(path, patch);
+      return true;
+    } catch (error) {
+      this.notify("error", `패치를 저장하지 못했습니다. ${messageOf(error)}`);
+      return false;
+    } finally {
+      this.#savingPatch = false;
+    }
+  }
+
+  async #writePatch(path: string, patch: string): Promise<void> {
+    await writeFile(path, patch);
+    this.notify("info", `패치를 저장했습니다. 원본 저장소의 맨 위 폴더에서 git apply로 적용하세요: ${path}`);
+  }
+
+  // ── 복구 ────────────────────────────────────────────
+  async saveRecovery(id: string): Promise<void> {
+    const item = this.#state.recoveries.find((recovery) => recovery.id === id);
+    if (!item || this.#savingPatch) return;
+    this.#savingPatch = true;
+    try {
+      const { patch } = this.#recovery.read(id);
+      const path = await this.#askSavePath(`${item.name}-fitting-room.patch`);
+      if (!path) return;
+      await this.#writePatch(path, patch);
+      this.discardRecovery(id);
+    } catch (error) {
+      this.notify("error", `패치를 저장하지 못했습니다. ${messageOf(error)}`);
+    } finally {
+      this.#savingPatch = false;
+    }
+  }
+
+  discardRecovery(id: string): void {
+    if (!this.#state.recoveries.some((recovery) => recovery.id === id)) return;
+    try {
+      this.#recovery.remove(id);
+      this.#set({ recoveries: this.#state.recoveries.filter((recovery) => recovery.id !== id) });
+    } catch (error) {
+      this.notify("error", `남겨 둔 변경을 지우지 못했습니다. ${messageOf(error)}`);
+    }
+  }
+
+  /** 앱이 갑자기 꺼져도 지금까지의 변경을 잃지 않게 남긴다. */
+  async #keepRecovery(session: Session, files: AppState["changes"]): Promise<void> {
+    try {
+      if (files.length === 0) {
+        this.#recovery.remove(this.#recoveryId);
+        return;
+      }
+      this.#recovery.save(this.#recoveryId, {
+        name: basename(session.originalDir),
+        originalDir: session.originalDir,
+        savedAt: Date.now(),
+        fileCount: files.length,
+        patch: createPatch(files, await repositoryPrefix(session.originalDir)),
+      });
+    } catch (error) {
+      this.notify("error", `앱이 갑자기 꺼질 때를 대비한 복구본을 남기지 못했습니다. ${messageOf(error)}`);
+    }
+  }
+
+  /** 사용자가 저장하거나 버리기로 한 뒤에 부른다. */
+  #dropRecovery(): void {
+    try {
+      this.#recovery.remove(this.#recoveryId);
+    } catch (error) {
+      console.warn("복구본을 지우지 못했습니다.", error);
+    }
+  }
+
+  async #countUnsaved(): Promise<number> {
+    const session = this.#session;
+    if (!session || this.#state.project?.phase !== "ready") return 0;
+    try {
+      return (await this.#services.editor.changes(session.projectDir)).length;
+    } catch {
+      // 비교하지 못했다고 묻지 않고 지우면 안 된다. 적용한 적이 있으면 변경이 있다고 본다.
+      return this.#state.changes.length || this.#undoDepth;
+    }
   }
 
   // ── 선택 ────────────────────────────────────────────
@@ -274,8 +480,7 @@ export class SessionController {
       await picker.cancel().catch(() => undefined);
       return;
     }
-    await this.setHighlight(null);
-    if (token !== this.#pickToken) return;
+    void this.setHighlight(null);
     this.#set({ selecting: true });
     this.#target.focus();
     // 고를 때까지 끝나지 않으므로 기다리지 않는다. 기다리면 IPC 응답도 그만큼 늦어진다.
@@ -314,42 +519,50 @@ export class SessionController {
   }
 
   async clearSelection(): Promise<void> {
-    await this.setHighlight(null);
+    void this.setHighlight(null);
     this.#analysisToken += 1;
     this.#set({ selection: null, applied: null });
   }
 
   async setHighlight(scope: ApplyScope | null): Promise<void> {
     const picker = this.#picker;
-    if (!picker || (scope === null && !this.#state.highlighting)) return;
+    if (!picker || (scope === null && this.#state.highlighted === null)) return;
+    const token = (this.#highlightToken += 1);
     const option = this.#state.selection?.analysis?.scopes.find((item) => item.scope === scope);
     try {
-      if (option) await picker.highlight(option.usages);
-      else await picker.clearHighlight();
-      this.#set({ highlighting: Boolean(option) });
+      if (!option) this.#set({ highlighted: null });
+      const count = option ? await picker.highlight(option.usages) : await picker.clearHighlight();
+      if (typeof count === "number" && token === this.#highlightToken) this.#set({ highlighted: count });
     } catch (error) {
-      this.#set({ highlighting: false });
+      if (!option || token !== this.#highlightToken) return;
+      this.#set({ highlighted: null });
       this.notify("error", `사용된 곳을 표시하지 못했습니다. ${messageOf(error)}`);
     }
   }
 
   async #select(picked: PickedElement): Promise<void> {
-    this.#set({ selection: { picked, analysis: null, error: null }, applied: null });
+    this.#set({ selection: { id: this.#nextId++, picked, analysis: null, error: null }, applied: null });
     this.#target.focusApp();
     await this.#analyze();
   }
 
   async #analyze(): Promise<void> {
     const session = this.#session;
-    const picked = this.#state.selection?.picked;
-    if (!session || !picked) return;
+    const { selection } = this.#state;
+    if (!session || !selection) return;
+    const { id, picked } = selection;
     const token = (this.#analysisToken += 1);
+    const known = locatedChain(picked);
+    if (!known) {
+      this.#set({ selection: { id, picked, analysis: null, error: NOT_LOCATED } });
+      return;
+    }
     try {
-      const analysis = await this.#services.editor.analyze(session.projectDir, picked);
-      if (token === this.#analysisToken) this.#set({ selection: { picked, analysis, error: null } });
+      const analysis = await this.#services.editor.analyze(session.projectDir, known);
+      if (token === this.#analysisToken) this.#set({ selection: { id, picked, analysis, error: null } });
     } catch (error) {
       if (token !== this.#analysisToken) return;
-      this.#set({ selection: { picked, analysis: null, error: messageOf(error) } });
+      this.#set({ selection: { id, picked, analysis: null, error: `코드를 분석하지 못했습니다. ${messageOf(error)}` } });
     }
   }
 
@@ -358,14 +571,15 @@ export class SessionController {
     const selection = this.#state.selection;
     const option = selection?.analysis?.scopes.find((item) => item.scope === scope);
     const style = this.#services.styles.find((item) => item.id === styleId);
-    if (!selection || !option) return;
+    const picked = selection && locatedChain(selection.picked);
+    if (!picked || !option) return;
     if (!option.available || !style) {
       this.notify("error", option.reason ?? "적용할 수 없는 스타일입니다.");
       return;
     }
     await this.#edit("apply", async (session) => {
       const { editor } = this.#services;
-      const result = await editor.apply(session.projectDir, selection.picked, styleId, scope);
+      const result = await editor.apply(session.projectDir, picked, styleId, scope);
       this.#undoDepth += 1;
       this.#redoDepth = 0;
       this.#set({ applied: { styleId, scope } });
@@ -407,7 +621,7 @@ export class SessionController {
     this.#set({ busy: kind });
     const work = async () => {
       try {
-        await this.setHighlight(null);
+        void this.setHighlight(null);
         const files = await run(session);
         const { selection } = this.#state;
         if (selection) {
@@ -415,7 +629,9 @@ export class SessionController {
           this.#analysisToken += 1;
           this.#set({ selection: { ...selection, picked: remapPicked(selection.picked, files) } });
         }
-        this.#set({ changes: await this.#services.editor.changes(session.projectDir) });
+        const changes = await this.#services.editor.changes(session.projectDir);
+        this.#set({ changes });
+        await this.#keepRecovery(session, changes);
         await this.#analyze();
       } catch (error) {
         this.notify("error", messageOf(error));
@@ -436,11 +652,18 @@ export class SessionController {
   onTargetState(target: AppState["target"]): void {
     // 페이지가 새로 뜨면 넣어 둔 선택 스크립트도 사라진다.
     if (target.loading) {
-      this.#pickToken += 1;
-      this.#set({ target, selecting: false, highlighting: false });
+      if (this.#state.selecting) void this.setSelecting(false);
+      this.#highlightToken += 1;
+      this.#set({ target, highlighted: null });
     } else {
       this.#set({ target });
     }
+  }
+
+  /** 새 페이지의 스크립트가 돌기 전에 불러야 picker가 처음부터 코드 위치를 기록한다. */
+  onTargetNavigated(): void {
+    // 실패해도 다음에 고를 때 picker가 다시 넣는다.
+    this.#picker?.install().catch(() => undefined);
   }
 
   // ── 설정 ────────────────────────────────────────────

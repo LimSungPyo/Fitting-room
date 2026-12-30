@@ -36,7 +36,7 @@ export function Workspace() {
   const [initial] = useState(() => useStore.getState().app.settings.layout);
   const layout = useRef(initial);
   const [collapsed, setCollapsed] = useState({ left: initial.leftCollapsed, bottom: initial.bottomCollapsed });
-  const selectedAt = useStore((state) => state.app.selection?.picked.rect);
+  const selectionId = useStore((state) => state.app.selection?.id);
 
   const registerLeft = useCallback((handle: PanelImperativeHandle | null) => panels.register("left", handle), []);
   const registerBottom = useCallback((handle: PanelImperativeHandle | null) => panels.register("bottom", handle), []);
@@ -54,11 +54,11 @@ export function Workspace() {
   };
 
   useEffect(() => {
-    if (!selectedAt) return;
+    if (selectionId === undefined) return;
     // 고른 결과가 왼쪽에 나오므로 접혀 있으면 펴고 초점을 옮긴다.
     panels.expand("left");
     requestAnimationFrame(() => focusRegion("left"));
-  }, [selectedAt]);
+  }, [selectionId]);
 
   return (
     <>

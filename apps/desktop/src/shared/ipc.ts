@@ -36,6 +36,15 @@ export interface RecentProject {
   missing: boolean;
 }
 
+/** 앱이 갑자기 꺼져 저장하지 못한 변경 */
+export interface RecoveryItem {
+  id: string;
+  name: string;
+  originalDir: string;
+  savedAt: number;
+  fileCount: number;
+}
+
 export interface ProjectState {
   name: string;
   originalDir: string;
@@ -48,24 +57,33 @@ export interface ProjectState {
 }
 
 export interface SelectionState {
+  /** 새로 고를 때마다 바뀐다. 상태는 IPC로 복사돼 와서 객체를 견줘서는 새로 골랐는지 알 수 없다 */
+  id: number;
   picked: PickedElement;
   analysis: Analysis | null;
   error: string | null;
 }
+
+export type CloseReason = "close" | "open" | "quit";
+export type CloseDecision = "save" | "discard" | "cancel";
 
 export interface AppState {
   project: ProjectState | null;
   target: { loading: boolean; error: string | null };
   selecting: boolean;
   selection: SelectionState | null;
-  highlighting: boolean;
+  /** 화면에 표시한 사용처 수. 표시하지 않으면 null */
+  highlighted: number | null;
   /** 마지막으로 적용한 스타일. 되돌리면 비운다 */
   applied: { styleId: string; scope: ApplyScope } | null;
   busy: "apply" | "undo" | "redo" | null;
   changes: FileChange[];
   canUndo: boolean;
   canRedo: boolean;
+  /** 되돌리지 않은 변경이 있어 닫아도 되는지 묻는 중 */
+  closePrompt: { reason: CloseReason; fileCount: number; saving: boolean } | null;
   recents: RecentProject[];
+  recoveries: RecoveryItem[];
   settings: Settings;
   shutdown: { status: "cleaning" | "failed"; message: string | null } | null;
 }
@@ -122,6 +140,10 @@ export interface FittingRoomApi {
   applyStyle(input: { styleId: string; scope: ApplyScope }): Promise<void>;
   undo(): Promise<void>;
   redo(): Promise<void>;
+  savePatch(): Promise<void>;
+  saveRecovery(id: string): Promise<void>;
+  discardRecovery(id: string): Promise<void>;
+  answerClosePrompt(decision: CloseDecision): Promise<void>;
   reloadTarget(): Promise<void>;
   setDevice(device: DeviceId): Promise<void>;
   saveLayout(layout: LayoutSettings): Promise<void>;
@@ -150,6 +172,10 @@ export const API_METHODS = [
   "applyStyle",
   "undo",
   "redo",
+  "savePatch",
+  "saveRecovery",
+  "discardRecovery",
+  "answerClosePrompt",
   "reloadTarget",
   "setDevice",
   "saveLayout",

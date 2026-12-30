@@ -1,3 +1,4 @@
+import { ClosePrompt } from "./components/close-prompt";
 import { CommandPalette } from "./components/command-palette";
 import { OpeningScreen } from "./components/opening-screen";
 import { ShutdownScreen } from "./components/shutdown-screen";
@@ -25,6 +26,7 @@ export function App() {
       </main>
       <StatusBar />
       <CommandPalette />
+      <ClosePrompt />
     </div>
   );
 }

@@ -6,7 +6,8 @@ import { _electron, test as base, expect } from "@playwright/test";
 import type { ElectronApplication, Page } from "@playwright/test";
 
 const APP_DIR = join(import.meta.dirname, "../..");
-const TARGET_URL = /^http:\/\/localhost:46\d{3}\/$/;
+// 실제 runner는 운영체제가 주는 빈 포트를 쓰므로 번호를 가리지 않는다.
+const TARGET_URL = /^http:\/\/localhost:\d+\/$/;
 /** 지정하면 주요 상태의 화면을 여기에 남긴다. 저장소에는 넣지 않는다. */
 const SCREENS_DIR = process.env["FITTING_ROOM_SCREENS"];
 
@@ -25,6 +26,10 @@ export class TestApp {
       args: [APP_DIR, `--user-data-dir=${join(this.root, "user-data")}`],
       env: {
         ...(process.env as Record<string, string>),
+        FITTING_ROOM_FAKES: "runner,picker,editor",
+        // 어떤 시험도 사용자의 ~/.fitting-room을 쓰지 않게 한다.
+        FITTING_ROOM_DATA_DIR: join(this.root, "data"),
+        FITTING_ROOM_FAKE_ROOT: this.root,
         FITTING_ROOM_FAKE_EVENTS: this.#events,
         FITTING_ROOM_FAKE_STEP_MS: "250",
         ...env,
@@ -40,11 +45,20 @@ export class TestApp {
     await expect(this.page.getByRole("contentinfo")).toBeVisible();
   }
 
+  /** 앱이 정리할 틈 없이 죽은 상황을 만든다. */
+  async kill(): Promise<void> {
+    const closed = this.electron.waitForEvent("close");
+    this.electron.process().kill("SIGKILL");
+    await closed;
+  }
+
   get events(): string[] {
     return existsSync(this.#events) ? readFileSync(this.#events, "utf8").trim().split("\n") : [];
   }
 
   createProject(name: string, compose = true): string {
+    // 저장소의 하위 폴더를 연 상황으로 만든다.
+    execFileSync("git", ["init", "-q", this.root]);
     const dir = join(this.root, name);
     mkdirSync(dir);
     if (compose) writeFileSync(join(dir, "compose.yml"), "services: {}\n");
@@ -56,6 +70,16 @@ export class TestApp {
     await this.electron.evaluate(({ dialog }, filePath) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] });
     }, dir);
+  }
+
+  async stubSaveDialog(path: string | null): Promise<void> {
+    await this.electron.evaluate(({ dialog }, filePath) => {
+      const stub = async (_window: unknown, options: Electron.SaveDialogOptions) => {
+        (globalThis as Record<string, unknown>)["savedDefaultPath"] = options.defaultPath;
+        return { canceled: filePath === null, filePath: filePath ?? "" };
+      };
+      dialog.showSaveDialog = stub as typeof dialog.showSaveDialog;
+    }, path);
   }
 
   async openProject(dir: string): Promise<void> {
@@ -105,10 +129,9 @@ export class TestApp {
   async pick(text: string): Promise<void> {
     await this.page.getByRole("button", { name: "선택 모드" }).click();
     await expect(this.page.getByRole("button", { name: "고르는 중" })).toBeVisible();
-    // 선택 스크립트가 페이지에 들어간 뒤에 눌러야 한다.
-    await expect.poll(() => this.inTarget("Boolean(window.__fakePicker)")).toBe(true);
+    await this.waitForPicking();
     await this.clickInTarget(text);
-    await expect(this.inspector.getByText("컴포넌트")).toBeVisible();
+    await expect(this.inspector.getByRole("heading", { level: 2 })).toContainText(`‘${text}’`);
   }
 
   async applyStyle(name: string): Promise<void> {
@@ -116,6 +139,16 @@ export class TestApp {
     const row = this.inspector.getByRole("listitem").filter({ hasText: name });
     const { height } = (await row.boundingBox())!;
     await row.click({ position: { x: 20, y: height - 12 } });
+  }
+
+  /** 페이지 안의 선택 스크립트가 켜진 뒤에 눌러야 한다. 앞은 가짜, 뒤는 실제 picker의 표시다. */
+  async waitForPicking(): Promise<void> {
+    await expect
+      .poll(() =>
+        this.inTarget(`window.__fakePicker?.picking === true ||
+          document.querySelector("[data-fitting-room]")?.style.cursor === "crosshair"`),
+      )
+      .toBe(true);
   }
 
   get inspector() {
@@ -141,7 +174,12 @@ export class TestApp {
   }
 
   async dispose(): Promise<void> {
-    await this.electron?.close().catch(() => undefined);
+    if (this.electron) {
+      const closing = this.electron.close().catch(() => undefined);
+      // 변경을 남긴 채 끝난 테스트는 앱이 닫기 전에 묻는다.
+      const discard = this.page.getByRole("button", { name: "저장하지 않고 닫기" }).click();
+      await Promise.all([closing, discard.catch(() => undefined)]);
+    }
     rmSync(this.root, { recursive: true, force: true });
   }
 }

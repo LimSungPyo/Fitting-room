@@ -3,7 +3,8 @@ import { createServer } from "node:http";
 import type { Server } from "node:http";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
-import type { Runner, RunnerEvent, SessionPhase } from "@fitting-room/contract";
+import type { RunnerEvent, Session, SessionPhase } from "@fitting-room/contract";
+import type { FittingRunner } from "@fitting-room/runner";
 import { createFakeProject, renderPage } from "./project";
 
 const FIRST_PORT = 46_000;
@@ -11,6 +12,12 @@ const LAST_PORT = 46_999;
 const COMPOSE_FILES = ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"];
 
 const stepMs = () => Number(process.env["FITTING_ROOM_FAKE_STEP_MS"] ?? 700);
+
+/** 실제 Next 화면으로 하는 시험은 미리 띄운 서버의 정보를 여기에 넣는다. */
+function externalSession(): Pick<Session, "projectDir" | "url" | "pathMappings"> | null {
+  const json = process.env["FITTING_ROOM_FAKE_SESSION"];
+  return json ? (JSON.parse(json) as Pick<Session, "projectDir" | "url" | "pathMappings">) : null;
+}
 
 /** E2E가 앱이 꺼진 뒤에도 호출 순서를 확인할 수 있게 파일에 남긴다. */
 function record(event: string): void {
@@ -36,19 +43,27 @@ async function listen(server: Server): Promise<number> {
   throw new Error("비어 있는 포트를 찾지 못했습니다.");
 }
 
-export function createFakeRunner(): Runner {
+export function createFakeRunner(): FittingRunner {
   const sessions = new Map<string, { server: Server; projectDir: string }>();
 
-  return {
-    async open(dir, onEvent) {
+  const runner: FittingRunner = {
+    async open(dir, onEvent, signal) {
       record("open");
+      const pause = async (ms: number) => {
+        await wait(ms, undefined, { signal }).catch(async (error: unknown) => {
+          // 실제 runner처럼 만든 것을 다 지운 뒤에 거절한다.
+          await wait(stepMs());
+          record("open:aborted");
+          throw error;
+        });
+      };
       const step = async (phase: SessionPhase, message: string, lines: RunnerEvent[] = []) => {
         onEvent({ type: "phase", phase, message });
         for (const line of lines) {
           onEvent(line);
-          await wait(stepMs() / (lines.length + 1));
+          await pause(stepMs() / (lines.length + 1));
         }
-        await wait(stepMs() / (lines.length + 1));
+        await pause(stepMs() / (lines.length + 1));
       };
       const log = (line: string, stream: "stdout" | "stderr" = "stdout"): RunnerEvent => ({ type: "log", stream, line });
 
@@ -70,12 +85,13 @@ export function createFakeRunner(): Runner {
         log("npm warn deprecated inflight@1.0.6", "stderr"),
         log("#6 DONE 0.4s"),
       ]);
-      const projectDir = createFakeProject();
+      let projectDir = "";
       const server = createServer((request, response) => {
         response.writeHead(request.url === "/" ? 200 : 404, { "content-type": "text/html; charset=utf-8" });
         response.end(request.url === "/" ? renderPage(projectDir) : "");
       });
       await step("starting", "화면이 응답하기를 기다립니다", [log("web-1  | ▲ Next.js"), log("web-1  | ✓ Ready in 812ms")]);
+      projectDir = createFakeProject();
       const port = await listen(server);
       const id = `fake-${port}`;
       sessions.set(id, { server, projectDir });
@@ -87,6 +103,7 @@ export function createFakeRunner(): Runner {
         url: `http://localhost:${port}`,
         pathMappings: [{ container: "/app", project: "." }],
         originalHasUncommittedChanges: process.env["FITTING_ROOM_FAKE_DIRTY"] === "1",
+        ...externalSession(),
       };
     },
 
@@ -94,6 +111,7 @@ export function createFakeRunner(): Runner {
       const session = sessions.get(sessionId);
       if (!session) return;
       record("close:start");
+      if (process.env["FITTING_ROOM_FAKE_CLOSE_FAILS"] === "1") throw new Error("Docker가 응답하지 않습니다.");
       await wait(stepMs());
       session.server.closeAllConnections();
       await new Promise((resolve) => session.server.close(resolve));
@@ -106,5 +124,10 @@ export function createFakeRunner(): Runner {
       record("cleanupLeftovers");
       return { removed: [] };
     },
+
+    async closeAll() {
+      await Promise.all([...sessions.keys()].map((id) => runner.close(id)));
+    },
   };
+  return runner;
 }

@@ -1,37 +1,35 @@
-import type {
-  Editor,
-  PickedElement,
-  Runner,
-  Session,
-  SourceLocation,
-  StyleItem,
-} from "@fitting-room/contract";
-import { createFakeServices } from "./fakes";
+import { styles } from "@fitting-room/catalog";
+import type { Editor, StyleItem } from "@fitting-room/contract";
+import { createEditor } from "@fitting-room/editor";
+import { createPicker } from "@fitting-room/picker";
+import type { Picker, PickerOptions } from "@fitting-room/picker";
+import { createRunner } from "@fitting-room/runner";
+import type { FittingRunner } from "@fitting-room/runner";
+import { app } from "electron";
+import { createFakeEditor } from "./fakes/editor";
+import { createFakePicker } from "./fakes/picker";
+import { createFakeRunner } from "./fakes/runner";
+import { fakeStyles } from "./fakes/styles";
 
-export interface Picker {
-  /** 사용자가 고를 때까지 기다린다. 취소하면 null */
-  pick(): Promise<PickedElement | null>;
-  cancel(): Promise<void>;
-  highlight(locations: SourceLocation[]): Promise<void>;
-  clearHighlight(): Promise<void>;
-  /** 화면 좌표(CSS px)에 있는 요소를 고른 것과 같은 결과를 돌려준다 */
-  identify(point: { x: number; y: number }): Promise<PickedElement | null>;
-}
-
-export interface PickerOptions {
-  evaluate: (code: string) => Promise<unknown>;
-  url: string;
-  pathMappings: Session["pathMappings"];
-}
+export type { Picker, PickerOptions };
 
 export interface Services {
-  runner: Runner;
+  runner: FittingRunner;
   editor: Editor;
   styles: StyleItem[];
   createPicker(options: PickerOptions): Picker;
 }
 
-/** 실제 구현이 준비되면 이 함수만 바꾼다. 앱의 나머지는 이 파일의 타입만 안다. */
 export function createServices(): Services {
-  return createFakeServices();
+  // 아래 환경 변수는 E2E 전용이다. 배포한 앱에서는 듣지 않는다.
+  const env = app.isPackaged ? {} : process.env;
+  const fakes = new Set((env["FITTING_ROOM_FAKES"] ?? "").split(","));
+  const dataDir = env["FITTING_ROOM_DATA_DIR"];
+  return {
+    runner: fakes.has("runner") ? createFakeRunner() : createRunner(dataDir ? { dataDir } : {}),
+    createPicker: fakes.has("picker") ? createFakePicker : createPicker,
+    ...(fakes.has("editor")
+      ? { editor: createFakeEditor(), styles: fakeStyles }
+      : { editor: createEditor(), styles }),
+  };
 }
