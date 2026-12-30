@@ -14,6 +14,8 @@ import type {
   Notice,
   ProjectState,
 } from "../shared/ipc";
+import { isAsking } from "../shared/agents";
+import type { AgentId, AssistantSettings } from "../shared/agents";
 import { currentLook } from "../shared/style-filter";
 import type { RecoveryStore } from "./recovery-store";
 import { remapPicked } from "./remap";
@@ -585,18 +587,28 @@ export class SessionController {
     });
   }
 
-  setAssistant(on: boolean): void {
-    if (!on) this.#services.assistant.cancel();
-    this.#store.update({ assistant: on });
+  setAgent(agent: AgentId): void {
+    this.#updateAssistant({ agent });
+  }
+
+  setAssistant({ agent, on }: { agent: AgentId; on: boolean }): void {
+    const { agreed } = this.#store.settings.assistant;
+    this.#updateAssistant({ on, ...(on ? { agreed: [...new Set([...agreed, agent])] } : {}) });
+  }
+
+  #updateAssistant(patch: Partial<AssistantSettings>): void {
+    // 에이전트를 바꾸거나 끄면 묻고 있던 답은 쓸모가 없다
+    this.#services.assistant.cancel();
+    this.#store.update({ assistant: { ...this.#store.settings.assistant, ...patch } });
     this.#set({ settings: this.#store.settings });
   }
 
-  async askStyles(request: string): Promise<AskResult> {
+  async askStyles({ agent, request }: { agent: AgentId; request: string }): Promise<AskResult> {
     const { selection, applied, settings } = this.#state;
-    if (!settings.assistant || !selection) return { ok: false, message: null };
+    if (!isAsking(agent, settings.assistant) || !selection) return { ok: false, message: null };
     const { styles, assistant } = this.#services;
     const current = currentLook(selection.picked, styles.find((style) => style.id === applied?.styleId));
-    return assistant.ask(request, styles.filter((style) => style.kind === selection.picked.kind), current);
+    return assistant.ask(agent, request, styles.filter((style) => style.kind === selection.picked.kind), current);
   }
 
   async undo(): Promise<void> {

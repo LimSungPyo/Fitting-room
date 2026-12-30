@@ -1,5 +1,6 @@
 import { isAbsolute } from "node:path";
 import { z } from "zod";
+import { AGENT_IDS } from "../shared/agents";
 import type { ApiMethod } from "../shared/ipc";
 
 const none = z.undefined();
@@ -13,6 +14,7 @@ export const layoutSchema = z.strictObject({
   bottomHeight: size,
   bottomCollapsed: z.boolean(),
 });
+export const agentSchema = z.enum(AGENT_IDS);
 export const deviceSchema = z.enum(["pc", "tablet", "mobile"]);
 
 export const inputSchemas = {
@@ -26,9 +28,10 @@ export const inputSchemas = {
   clearSelection: none,
   setHighlight: scope.nullable(),
   applyStyle: z.strictObject({ styleId: z.string().min(1).max(200), scope }),
-  isAssistantAvailable: none,
-  setAssistant: z.boolean(),
-  askStyles: z.string().trim().min(1).max(300),
+  findAgents: none,
+  setAgent: agentSchema,
+  setAssistant: z.strictObject({ agent: agentSchema, on: z.boolean() }),
+  askStyles: z.strictObject({ agent: agentSchema, request: z.string().trim().min(1).max(300) }),
   cancelAsk: none,
   undo: none,
   redo: none,

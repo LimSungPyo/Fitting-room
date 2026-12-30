@@ -96,13 +96,13 @@ function setup(userData: string) {
   const settings: Settings = {
     device: "pc",
     layout: { leftWidth: 1, leftCollapsed: false, bottomHeight: 1, bottomCollapsed: false },
-    assistant: false,
+    assistant: { on: false, agent: null, agreed: [] },
   };
-  const store = { settings, recents: [], update: vi.fn(), addRecent: vi.fn(), removeRecent: vi.fn() };
+  const store = { settings, recents: [], update: vi.fn<(patch: Partial<Settings>) => void>(), addRecent: vi.fn(), removeRecent: vi.fn() };
   const recovery = new RecoveryStore(userData);
   const events: AppEvent[] = [];
   const style = { id: "pill", kind: "button", name: "알약", description: "", className: "", tags: [], source: { origin: "original" } } as const;
-  const assistant = { isAvailable: vi.fn(async () => true), ask: vi.fn(async () => ({ ok: true as const, ids: ["pill"], reason: "" })), cancel: vi.fn() };
+  const assistant = { installed: vi.fn(async () => ["claude" as const]), ask: vi.fn(async () => ({ ok: true as const, ids: ["pill"], reason: "" })), cancel: vi.fn() };
   const controller = new SessionController(
     { runner, editor, styles: [{ ...style, tags: [] }], createPicker: () => picker, assistant },
     target,
@@ -128,21 +128,30 @@ async function openAndPick() {
   await vi.waitFor(() => expect(context.controller.state.selection?.analysis).toBeTruthy());
 }
 
-describe("Claude로 찾기", () => {
-  it("사용자가 켜고 요소를 골랐을 때만 묻는다", async () => {
+describe("에이전트로 찾기", () => {
+  const ask = (agent: "claude" | "codex") => context.controller.askStyles({ agent, request: "둥근 것" });
+
+  it("사용자가 켜고 동의한 에이전트에게만 묻는다", async () => {
     await openAndPick();
-    expect(await context.controller.askStyles("둥근 것")).toEqual({ ok: false, message: null });
-    expect(context.assistant.ask).not.toHaveBeenCalled();
-    context.settings.assistant = true;
-    context.controller.setAssistant(true);
-    expect(await context.controller.askStyles("둥근 것")).toMatchObject({ ok: true, ids: ["pill"] });
-    expect(context.assistant.ask).toHaveBeenCalledTimes(1);
+    context.store.update.mockImplementation((patch) => void Object.assign(context.settings, patch));
+    expect(await ask("claude")).toEqual({ ok: false, message: null });
+    context.controller.setAssistant({ agent: "claude", on: true });
+    expect(await ask("claude")).toMatchObject({ ok: true, ids: ["pill"] });
+    // 다른 회사로 보내는 것은 따로 켜야 한다
+    context.controller.setAgent("codex");
+    expect(await ask("codex")).toEqual({ ok: false, message: null });
+    context.controller.setAssistant({ agent: "codex", on: true });
+    expect(await ask("codex")).toMatchObject({ ok: true });
+    expect(context.settings.assistant).toEqual({ on: true, agent: "codex", agreed: ["claude", "codex"] });
+    context.controller.setAssistant({ agent: "codex", on: false });
+    expect(await ask("codex")).toEqual({ ok: false, message: null });
+    expect(context.assistant.ask).toHaveBeenCalledTimes(2);
   });
 
-  it("끄면 묻고 있던 것도 그만둔다", () => {
-    context.controller.setAssistant(false);
-    expect(context.store.update).toHaveBeenCalledWith({ assistant: false });
-    expect(context.assistant.cancel).toHaveBeenCalled();
+  it("끄거나 바꾸면 묻고 있던 것도 그만둔다", () => {
+    context.controller.setAssistant({ agent: "claude", on: false });
+    context.controller.setAgent("codex");
+    expect(context.assistant.cancel).toHaveBeenCalledTimes(2);
   });
 });
 

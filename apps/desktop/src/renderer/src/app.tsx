@@ -1,6 +1,7 @@
 import { ClosePrompt } from "./components/close-prompt";
 import { CommandPalette } from "./components/command-palette";
 import { OpeningScreen } from "./components/opening-screen";
+import { SettingsDialog } from "./components/settings-dialog";
 import { ShutdownScreen } from "./components/shutdown-screen";
 import { StartScreen } from "./components/start-screen";
 import { StatusBar } from "./components/status-bar";
@@ -26,6 +27,7 @@ export function App() {
       </main>
       <StatusBar />
       <CommandPalette />
+      <SettingsDialog />
       <ClosePrompt />
     </div>
   );

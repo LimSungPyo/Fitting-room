@@ -76,6 +76,7 @@ export const commands: AppCommand[] = [
     enabled: () => app().selection !== null,
     run: () => void api.clearSelection(),
   },
+  { id: "settings", label: "설정", enabled: always, run: () => void showOverlay("settings") },
   { id: "close-project", label: "프로젝트 닫기", enabled: isReady, run: () => void api.closeProject() },
 ];
 

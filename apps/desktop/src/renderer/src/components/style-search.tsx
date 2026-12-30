@@ -1,14 +1,16 @@
 import type { Hue, StyleItem } from "@fitting-room/contract";
+import { AGENTS } from "@shared/agents";
+import type { AgentId } from "@shared/agents";
 import type { SelectionState } from "@shared/ipc";
 import { currentLook, filterStyles, NO_FILTER, OPPOSITE } from "@shared/style-filter";
 import type { Comparison, Shape, StyleFilter } from "@shared/style-filter";
-import { LoaderCircle, Search, Sparkles, X } from "lucide-react";
+import { ArrowRight, LoaderCircle, Search, Sparkles, X } from "lucide-react";
 import { ToggleGroup } from "radix-ui";
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import type { ReactNode } from "react";
 import { api } from "@/api";
 import { cn } from "@/lib/utils";
-import { useStore } from "@/store";
+import { currentAgent, isAskMode, useStore } from "@/store";
 import { Button } from "./ui/button";
 
 const COMPARISON_LABEL: Record<Comparison, string> = {
@@ -33,9 +35,10 @@ export function useFound(styles: StyleItem[], { picked }: SelectionState): Style
   const filter = useStore((state) => state.filter);
   const ask = useStore((state) => state.ask);
   const appliedId = useStore((state) => state.app.applied?.styleId);
+  const askMode = useStore(isAskMode);
   const base = ask?.status === "done" ? ask.ids.flatMap((id) => styles.find((style) => style.id === id) ?? []) : styles;
-  // 물어본 문장으로 이름까지 찾으면 언제나 비게 된다
-  const effective = ask?.status === "done" ? { ...filter, text: "" } : filter;
+  // 문장으로 이름까지 찾으면 언제나 비게 된다
+  const effective = askMode ? { ...filter, text: "" } : filter;
   return filterStyles(base, effective, currentLook(picked, styles.find((style) => style.id === appliedId)));
 }
 
@@ -44,13 +47,14 @@ function stopAsking() {
   useStore.setState({ ask: null });
 }
 
-async function askClaude() {
+async function askAgent() {
+  const agent = currentAgent(useStore.getState());
   const request = useStore.getState().filter.text.trim();
-  if (!request) return;
+  if (!request || !agent) return;
   const selectionId = useStore.getState().app.selection?.id ?? 0;
   const turn = { request, selectionId, status: "asking" as const };
   useStore.setState({ ask: turn });
-  const result = await api.askStyles(request).catch((): { ok: false; message: string } => ({ ok: false, message: "Claude에게 묻지 못했습니다." }));
+  const result = await api.askStyles({ agent, request }).catch((): { ok: false; message: string } => ({ ok: false, message: `${AGENTS[agent].name}에게 묻지 못했습니다.` }));
   if (useStore.getState().ask !== turn) return;
   if (result.ok) useStore.setState({ ask: { ...turn, status: "done", ids: result.ids, reason: result.reason } });
   else useStore.setState({ ask: result.message ? { ...turn, status: "failed", message: result.message } : null });
@@ -81,18 +85,53 @@ function Chip({ value, label, children }: { value: string; label?: string; child
   );
 }
 
-function AssistantConsent({ onClose }: { onClose: () => void }) {
+/** 문장으로 찾는 모드를 켜고 끈다. 쓸 수 있는 에이전트가 없으면 보이지 않는다 */
+export function AgentSwitch() {
+  const agent = useStore(currentAgent);
+  const on = useStore(isAskMode);
+  const agreed = useStore((state) => agent !== null && state.app.settings.assistant.agreed.includes(agent));
+  if (!agent) return null;
+  const { name } = AGENTS[agent];
+  const toggle = () => {
+    stopAsking();
+    // 문장으로는 이름을 찾을 수 없어, 남겨 두면 목록이 빈다
+    if (on) setFilter({ text: "" });
+    if (on || agreed) void api.setAssistant({ agent, on: !on });
+    else useStore.setState(({ explaining }) => ({ explaining: !explaining }));
+  };
   return (
-    <div role="group" aria-label="Claude로 찾기" className="mt-2 rounded-md border p-2.5 text-xs">
-      <p>이 PC에 설치된 Claude Code로 문장에 맞는 스타일을 찾습니다.</p>
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      aria-label={`${name}로 찾기`}
+      title={on ? `${name}로 찾기 끄기` : `${name}로 찾기 켜기`}
+      onClick={toggle}
+      className={cn("flex h-7 items-center gap-1.5 rounded-md border px-2 text-xs hover:bg-muted", on && "border-primary bg-selected font-medium")}
+    >
+      <Sparkles aria-hidden className="size-3.5" />
+      {name}
+      <span aria-hidden className={cn("ml-0.5 flex h-3.5 w-6 items-center rounded-full p-0.5 transition-colors motion-reduce:transition-none", on ? "bg-primary" : "bg-muted-foreground/50")}>
+        <span className={cn("size-2.5 rounded-full bg-background transition-transform motion-reduce:transition-none", on && "translate-x-2.5")} />
+      </span>
+    </button>
+  );
+}
+
+function AssistantConsent({ agent }: { agent: AgentId }) {
+  const { name, tool, company } = AGENTS[agent];
+  const close = () => useStore.setState({ explaining: false });
+  return (
+    <div role="group" aria-label={`${name}로 찾기 안내`} className="mb-2 rounded-md border p-2.5 text-xs">
+      <p>이 PC에 설치된 {tool}로 문장에 맞는 스타일을 찾습니다.</p>
       <p className="mt-1 text-muted-foreground">
-        입력한 문장, 스타일 목록, 고른 버튼의 크기와 밝기가 Anthropic으로 전송되고 내 Claude 사용량이 줄어듭니다. 프로젝트 코드는 보내지 않습니다.
+        입력한 문장, 스타일 목록, 고른 버튼의 크기와 밝기가 {company}에 전송되고 내 {name} 사용량이 줄어듭니다. 프로젝트 코드는 보내지 않습니다.
       </p>
       <div className="mt-2 flex gap-2">
-        <Button className="h-7" onClick={() => void api.setAssistant(true).then(onClose)}>
+        <Button className="h-7" onClick={() => void api.setAssistant({ agent, on: true }).then(close)}>
           켜기
         </Button>
-        <Button className="h-7" variant="ghost" onClick={onClose}>
+        <Button className="h-7" variant="ghost" onClick={close}>
           나중에
         </Button>
       </div>
@@ -103,60 +142,46 @@ function AssistantConsent({ onClose }: { onClose: () => void }) {
 export function StyleSearch({ canCompare, selectionId }: { canCompare: boolean; selectionId: number }) {
   const filter = useStore((state) => state.filter);
   const ask = useStore((state) => state.ask);
-  const enabled = useStore((state) => state.app.settings.assistant);
-  const [available, setAvailable] = useState(false);
-  const [explaining, setExplaining] = useState(false);
-  useEffect(() => {
-    void api.isAssistantAvailable().then(setAvailable, () => setAvailable(false));
-  }, []);
+  const agent = useStore(currentAgent);
+  const askMode = useStore(isAskMode);
+  const explaining = useStore((state) => state.explaining);
   // "지금보다 둥근"처럼 물은 답은 다른 요소를 고르면 맞지 않는다
   useEffect(() => {
     const { ask: asked } = useStore.getState();
     if (asked && asked.selectionId !== selectionId) stopAsking();
   }, [selectionId]);
   const { comparisons, hues, shapes, text } = filter;
-  const canAsk = available && enabled;
   const isFiltered = ask !== null || text !== "" || comparisons.length + hues.length + shapes.length > 0;
 
   return (
     <div role="search" aria-label="스타일 찾기" className="border-b px-3 pb-3">
+      {explaining && agent && !askMode && <AssistantConsent agent={agent} />}
       <form
-        className="flex gap-1.5"
+        className="relative"
         onSubmit={(event) => {
           event.preventDefault();
-          if (canAsk) void askClaude();
+          if (askMode) void askAgent();
         }}
       >
-        <div className="relative min-w-0 flex-1">
-          <Search aria-hidden className="absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <input
-            type="text"
-            maxLength={300}
-            value={text}
-            aria-label={canAsk ? "스타일 이름이나 원하는 느낌" : "스타일 이름"}
-            placeholder={canAsk ? "이름, 또는 원하는 느낌을 문장으로" : "이름이나 분류로 찾기"}
-            onChange={(event) => {
-              if (ask) stopAsking();
-              setFilter({ text: event.target.value });
-            }}
-            className="h-8 w-full rounded-md border bg-transparent pr-2 pl-7 select-text"
-          />
-        </div>
-        {available && (
-          <Button
-            type={canAsk ? "submit" : "button"}
-            variant="outline"
-            className="h-8 px-2"
-            disabled={canAsk && (!text.trim() || ask?.status === "asking")}
-            title={canAsk ? "Claude로 찾기 (Enter)" : "Claude로 찾기 켜기"}
-            onClick={canAsk ? undefined : () => setExplaining(true)}
-          >
-            {ask?.status === "asking" ? <LoaderCircle className="animate-spin motion-reduce:animate-none" /> : <Sparkles />}
-            {canAsk ? "찾기" : "Claude"}
+        <Search aria-hidden className="absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+        <input
+          type="text"
+          maxLength={300}
+          value={text}
+          aria-label={askMode ? "원하는 느낌" : "스타일 이름"}
+          placeholder={askMode ? "원하는 느낌을 적고 Enter" : "이름이나 분류로 찾기"}
+          onChange={(event) => {
+            if (ask) stopAsking();
+            setFilter({ text: event.target.value });
+          }}
+          className={cn("h-8 w-full rounded-md border bg-transparent pr-2 pl-7 select-text", askMode && "pr-8")}
+        />
+        {askMode && (
+          <Button type="submit" variant="ghost" size="icon" className="absolute top-1 right-1 size-6" aria-label="찾기" title="찾기 (Enter)" disabled={!text.trim() || ask?.status === "asking"}>
+            {ask?.status === "asking" ? <LoaderCircle className="animate-spin motion-reduce:animate-none" /> : <ArrowRight />}
           </Button>
         )}
       </form>
-      {explaining && !enabled && <AssistantConsent onClose={() => setExplaining(false)} />}
 
       {canCompare && (
         <Chips
@@ -203,11 +228,6 @@ export function StyleSearch({ canCompare, selectionId }: { canCompare: boolean; 
           </Button>
         )}
       </div>
-      {canAsk && !isFiltered && (
-        <button type="button" className="mt-2 text-xs text-muted-foreground underline underline-offset-2" onClick={() => void api.setAssistant(false)}>
-          Claude로 찾기 끄기
-        </button>
-      )}
     </div>
   );
 }
@@ -215,16 +235,18 @@ export function StyleSearch({ canCompare, selectionId }: { canCompare: boolean; 
 /** 물어본 결과를 알린다. 목록이 왜 줄었는지 알 수 있어야 한다 */
 export function AskNote() {
   const ask = useStore((state) => state.ask);
-  if (!ask) return null;
+  const agent = useStore(currentAgent);
+  if (!ask || !agent) return null;
+  const { name } = AGENTS[agent];
   return (
     <div role="status" className="flex items-start gap-2 border-b px-3 py-2 text-xs">
       <Sparkles aria-hidden className="mt-0.5 size-3.5 shrink-0" />
       <p className={cn("min-w-0 flex-1", ask.status === "failed" && "text-destructive")}>
-        {ask.status === "asking" && "Claude가 찾고 있습니다…"}
+        {ask.status === "asking" && `${name}가 찾고 있습니다…`}
         {ask.status === "failed" && ask.message}
         {ask.status === "done" && (ask.ids.length > 0 ? ask.reason : `맞는 스타일이 없습니다. ${ask.reason}`)}
       </p>
-      <Button variant="ghost" size="icon" className="-my-0.5 size-5" aria-label={ask.status === "asking" ? "그만 찾기" : "Claude 결과 지우기"} onClick={stopAsking}>
+      <Button variant="ghost" size="icon" className="-my-0.5 size-5" aria-label={ask.status === "asking" ? "그만 찾기" : "찾은 결과 지우기"} onClick={stopAsking}>
         <X />
       </Button>
     </div>
