@@ -1,15 +1,16 @@
 import { randomUUID } from "node:crypto";
-import type { Analysis, ApplyScope, Editor, EditResult, PickedElement, ScopeOption, SourceLocation, StyleItem } from "@fitting-room/contract";
+import type { Analysis, ApplyScope, Editor, EditResult, PickedElement, ScopeOption, SourceLocation } from "@fitting-room/contract";
 import { getStyle, styles } from "@fitting-room/catalog";
 import { sameSet, splitTokens, unique } from "./classes";
 import { applyEdits, type TextEdit } from "./edits";
 import { Refusal } from "./errors";
 import { History, revertAll } from "./history";
 import { dependencies, selectJsx } from "./jsx";
-import { analyzePlain, planPlain, type PlainSelection } from "./plain";
-import { finalClasses, isDanger, planEdit, WHOLE, type Plan } from "./plan";
+import { analyzePlain, planPlain, planPlainTweak, type PlainSelection } from "./plain";
+import { finalClasses, isDanger, planEdit, WHOLE, type Change, type Plan } from "./plan";
 import { Project, type ParseCache } from "./project";
 import { locate, Selector, type Selection } from "./system";
+import { lockedProps } from "./tweaks";
 import { selectVue } from "./vue";
 
 const SCOPES: ApplyScope[] = ["instance", "variant", "all"];
@@ -64,11 +65,11 @@ function shift(project: Project, at: SourceLocation, edits: TextEdit[], after: M
   return { file: at.file, line: lines.length, column: lines.at(-1)!.length + 1 };
 }
 
-function availability(project: Project, selection: Selection, scope: ApplyScope): Pick<ScopeOption, "available" | "reason"> {
+function availability(project: Project, selection: Selection, scope: ApplyScope): Pick<ScopeOption, "available" | "reason" | "locked"> {
   try {
     // 스타일에 따라 옮겨야 할 클래스가 달라지므로 모두 될 때만 고를 수 있다고 답한다
-    for (const style of styles) planEdit(project, selection, style, scope);
-    return { available: true };
+    for (const style of styles) planEdit(project, selection, { style }, scope);
+    return { available: true, locked: lockedProps((tweaks) => planEdit(project, selection, { tweaks }, scope)) };
   } catch (error) {
     if (error instanceof Refusal) return { available: false, reason: error.message };
     throw error;
@@ -95,7 +96,7 @@ function analyze(project: Project, picked: PickedElement): Analysis {
   let selection: Selection;
   try {
     const plain = selectPlain(project, picked);
-    if (plain) return analyzePlain(project, plain, styles[0]!);
+    if (plain) return analyzePlain(project, plain, picked, styles[0]!);
     selection = new Selector(project).select(picked);
   } catch (error) {
     if (!(error instanceof Refusal)) throw error;
@@ -123,11 +124,11 @@ function analyze(project: Project, picked: PickedElement): Analysis {
   };
 }
 
-function prepare(project: Project, picked: PickedElement, style: StyleItem, scope: ApplyScope): EditResult["files"] {
+function prepare(project: Project, picked: PickedElement, change: Change, scope: ApplyScope): EditResult["files"] {
   const plain = selectPlain(project, picked);
-  if (plain) return planPlain(project, plain, style, scope);
+  if (plain) return "style" in change ? planPlain(project, plain, change.style, scope) : planPlainTweak(project, plain, picked, change.tweaks, scope);
   const selection = new Selector(project).select(picked);
-  const plan = planEdit(project, selection, style, scope);
+  const plan = planEdit(project, selection, change, scope);
   const files = applyEdits(plan.edits);
   if (files.size > 0) verify(project, picked, selection, plan, new Map([...files].map(([file, { after }]) => [file, after])));
   return [...files].map(([file, change]) => ({ file, ...change }));
@@ -150,17 +151,23 @@ export function createEditor(): Editor {
     return result;
   }
 
+  const write = (projectDir: string, picked: PickedElement, scope: ApplyScope, change: () => Change) =>
+    run(projectDir, (project, history) => {
+      const edit: EditResult = { editId: randomUUID(), files: prepare(project, picked, change(), scope) };
+      // 이미 같은 모양이면 되돌릴 것도 없다
+      if (edit.files.length > 0) history.commit(project, edit);
+      return edit;
+    });
+
   return {
     analyze: (projectDir, picked) => run(projectDir, (project) => analyze(project, picked)),
     apply: (projectDir, picked, styleId, scope) =>
-      run(projectDir, (project, history) => {
+      write(projectDir, picked, scope, () => {
         const style = getStyle(styleId);
         if (!style) throw new Refusal(`"${styleId}" 스타일을 찾을 수 없습니다.`);
-        const edit: EditResult = { editId: randomUUID(), files: prepare(project, picked, style, scope) };
-        // 이미 같은 모양이면 되돌릴 것도 없다
-        if (edit.files.length > 0) history.commit(project, edit);
-        return edit;
+        return { style };
       }),
+    adjust: (projectDir, picked, tweaks, scope) => write(projectDir, picked, scope, () => ({ tweaks })),
     undo: (projectDir) => run(projectDir, (project, history) => history.undo(project)),
     redo: (projectDir) => run(projectDir, (project, history) => history.redo(project)),
     changes: (projectDir) => run(projectDir, (project, history) => history.changes(project)),

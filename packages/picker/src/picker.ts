@@ -4,7 +4,7 @@ import { lightnessOf } from "@fitting-room/contract";
 import { classify } from "./kind";
 import { installPage, PAGE_GLOBAL, type PageApi } from "./page";
 import { createResolver, type StackResult } from "./resolver";
-import type { Picker, PickerOptions, PollResult, RawPick } from "./types";
+import type { Measured, Picker, PickerOptions, PollResult, RawMeasure, RawPick, Spot } from "./types";
 import { resolveVue, VUE_PREFIX } from "./vue";
 
 const POLL_MS = 60;
@@ -14,6 +14,13 @@ const RELOAD_LIMIT_MS = 15_000;
 const INSTALL = `(() => { const __name = (value) => value; (${installPage.toString()})(${JSON.stringify(PAGE_GLOBAL)}); })()`;
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const toMeasured = ({ shape, backdrop, borderStyle, height, radius, rgb }: RawMeasure): Measured => ({
+  shape,
+  backdrop,
+  borderStyle,
+  look: { radius: Math.round(Math.min(radius, height / 2)), height: Math.round(height), fontWeight: shape.fontWeight, lightness: lightnessOf(rgb) },
+});
 
 export function createPicker({ evaluate, url, pathMappings, readSource }: PickerOptions): Picker {
   async function call<Name extends keyof PageApi>(
@@ -45,7 +52,10 @@ export function createPicker({ evaluate, url, pathMappings, readSource }: Picker
     return stacks.map((stack) => (isVue(stack) ? fromVue : fromReact).shift()!);
   }
 
+  let spot: Spot | null = null;
+
   async function toPicked(raw: RawPick): Promise<PickedElement> {
+    spot = raw.spot;
     const results = await resolveStacks(raw.hops.map((hop) => hop.stack));
     const chain = raw.hops.flatMap(({ name }, index) => {
       const result = results[index]!;
@@ -57,12 +67,7 @@ export function createPicker({ evaluate, url, pathMappings, readSource }: Picker
       text: raw.text,
       className: raw.className,
       rect: raw.rect,
-      look: {
-        radius: Math.round(Math.min(raw.features.radius, raw.rect.height / 2)),
-        height: Math.round(raw.rect.height),
-        fontWeight: raw.look.fontWeight,
-        lightness: lightnessOf(raw.look.rgb),
-      },
+      ...toMeasured(raw.measure),
       ...classify(raw),
       chain: chain.length > 0 ? chain : [{ name: raw.tag, location: null }],
     };
@@ -137,6 +142,13 @@ export function createPicker({ evaluate, url, pathMappings, readSource }: Picker
       await call("ready");
       const raw = await call("identify", point);
       return raw && toPicked(raw);
+    },
+    async preview(tweaks) {
+      return spot !== null && (await call("preview", spot, tweaks));
+    },
+    async measure() {
+      const raw = spot && (await call("measure", spot));
+      return raw && toMeasured(raw);
     },
   };
 

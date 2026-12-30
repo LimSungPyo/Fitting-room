@@ -1,10 +1,13 @@
-import type { ApplyScope, StyleItem } from "@fitting-room/contract";
+import { getStyle } from "@fitting-room/catalog";
+import type { ApplyScope, StyleItem, Tweaks } from "@fitting-room/contract";
+import { twMerge } from "tailwind-merge";
 import { fixedSizeTokens, governedBy, roleOf, sameSet, splitTokens, unique } from "./classes";
 import { appendProperty, printJsxValue, printString, quoteOf, rewrite, type TextEdit } from "./edits";
 import { Refusal } from "./errors";
 import type { Item, StaticItem } from "./evaluate";
 import { attribute, type Entry, type KeyEdit, type Raw, type Selection, type Shared, type Usage } from "./system";
 import type { Node, Project, SourceFile } from "./project";
+import { retouch } from "./tweaks";
 import { VariantType } from "./variant-type";
 
 export interface Plan {
@@ -34,20 +37,27 @@ export function finalClasses(shared: Shared): Map<string, string[]> {
   return new Map(shared.entries.map((e) => [e.name, unique([...base, ...e.tokens])]));
 }
 
-export function planEdit(project: Project, selection: Selection, style: StyleItem, scope: ApplyScope): Plan {
+/** 스타일을 통째로 입히거나, 모양은 두고 몇 가지 값만 조절한다 */
+export type Change = { style: StyleItem } | { tweaks: Tweaks };
+
+export function planEdit(project: Project, selection: Selection, change: Change, scope: ApplyScope): Plan {
   if (selection.problem) throw new Refusal(selection.problem);
-  return selection.mode === "raw" ? planRaw(selection, style, scope) : planShared(project, selection, style, scope);
+  return selection.mode === "raw" ? planRaw(project, selection, change, scope) : planShared(project, selection, change, scope);
 }
 
-function planRaw(raw: Raw, style: StyleItem, scope: ApplyScope): Plan {
+function planRaw(project: Project, raw: Raw, wish: Change, scope: ApplyScope): Plan {
   if (scope === "variant") throw new Refusal("공용 컴포넌트를 쓰지 않은 버튼이라 종류 구분이 없습니다.");
   const tokens = raw.pieces.flatMap((p) => splitTokens(p.text));
   requireKnown(tokens);
-  const governed = governedBy(fixedSizeTokens(tokens));
-  const kept = tokens.filter((t) => roleOf(t) === "layout" || governed(t));
-  const look = splitTokens(style.className).filter((t) => !governed(t));
-  const final = unique([...kept, ...look]);
-  const change = { remove: tokens.filter((t) => !kept.includes(t)), append: look.filter((t) => !kept.includes(t)) };
+  let final: string[];
+  if ("tweaks" in wish) final = retouch(project, tokens, wish.tweaks, [], true);
+  else {
+    const governed = governedBy(fixedSizeTokens(tokens));
+    const kept = tokens.filter((t) => roleOf(t) === "layout" || governed(t));
+    final = unique([...kept, ...splitTokens(wish.style.className).filter((t) => !governed(t))]);
+  }
+  const stays = (t: string) => final.includes(t) && ("tweaks" in wish || roleOf(t) === "layout" || !splitTokens(wish.style.className).includes(t));
+  const change = { remove: tokens.filter((t) => !stays(t)), append: final.filter((t) => !tokens.includes(t) || !stays(t)) };
   if (tokens.length > 0 && sameSet(tokens, final)) return { edits: [], expected: new Map(), variant: null };
   const targets = scope === "all" ? raw.twins : raw.twins.slice(0, 1);
   const edits = targets.flatMap(({ element, pieces }): TextEdit[] => {
@@ -65,8 +75,8 @@ export function insertAttribute(file: SourceFile, element: Node, text: string): 
   return { file, start: after, end: after, text: ` ${text}` };
 }
 
-function planShared(project: Project, shared: Shared, style: StyleItem, scope: ApplyScope): Plan {
-  const { axis, entries, usage } = shared;
+function planShared(project: Project, shared: Shared, wish: Change, scope: ApplyScope): Plan {
+  const { axis, entries, usage, usages } = shared;
   const baseTokens = unique(shared.base.flatMap((p) => splitTokens(p.text)));
   requireKnown(baseTokens);
 
@@ -79,11 +89,14 @@ function planShared(project: Project, shared: Shared, style: StyleItem, scope: A
   if (scope === "variant" && !currentEntry) throw new Refusal("이 버튼의 종류가 조건이나 변수로 정해져 어떤 종류인지 알 수 없습니다.");
 
   const governed = governedBy([...shared.others, ...fixedSizeTokens(baseTokens)]);
-  const look = splitTokens(style.className).filter((t) => !governed(t));
+  const look = "style" in wish ? splitTokens(wish.style.className).filter((t) => !governed(t)) : [];
   const keptBase = baseTokens.filter((t) => roleOf(t) === "layout" || governed(t));
   const before = finalClasses(shared);
   const expected = new Map(before);
-  const styled = (own: string[]) => unique([...keptBase, ...layoutOf(own), ...look]);
+  const styled = (own: string[]) =>
+    "style" in wish
+      ? unique([...keptBase, ...layoutOf(own), ...look])
+      : retouch(project, unique([...baseTokens, ...own]), wish.tweaks, shared.others, scope === "instance");
 
   const edits: TextEdit[] = [];
   let variant = current;
@@ -91,15 +104,28 @@ function planShared(project: Project, shared: Shared, style: StyleItem, scope: A
   const targets: Entry[] = [];
 
   if (scope === "instance") {
-    const wanted = styled([]);
-    variant = style.id;
-    // 이름만 같고 모양이 다른 종류를 덮어쓰면 그 종류를 쓰던 버튼이 함께 바뀐다
-    for (let n = 2; before.has(variant) && !sameSet(before.get(variant)!, wanted); n++) variant = `${style.id}${n}`;
-    if (!before.has(variant)) {
-      added = variant;
-      expected.set(variant, wanted);
+    const extras = planUsage(usage!, null, current);
+    if ("tweaks" in wish && !currentEntry) throw new Refusal("이 버튼의 종류가 조건이나 변수로 정해져 있어 이 버튼만 안전하게 바꿀 수 없습니다.");
+    if ("tweaks" in wish) requireKnown(currentEntry!.tokens);
+    // 이 자리에 덧붙여 둔 모양도 새 종류에 담는다
+    const wanted = "style" in wish ? styled([]) : styled(splitTokens(twMerge([...currentEntry!.tokens, ...extras.look].join(" "))));
+    const name = "style" in wish ? wish.style.id : customName(current!);
+    // 전에 이 버튼만을 위해 만든 종류면 늘리지 않고 그 자리에서 고친다
+    const mine = "tweaks" in wish && isAppMade(current!) && usages.every((u) => u === usage || (u.variants && !u.variants.includes(current!)));
+    if (mine) {
+      targets.push(currentEntry!);
+      expected.set(current!, wanted);
+      edits.push(...extras.edits);
+    } else {
+      variant = name;
+      // 이름만 같고 모양이 다른 종류를 덮어쓰면 그 종류를 쓰던 버튼이 함께 바뀐다
+      for (let n = 2; before.has(variant) && !sameSet(before.get(variant)!, wanted); n++) variant = `${name}${n}`;
+      if (!before.has(variant)) {
+        added = variant;
+        expected.set(variant, wanted);
+      }
+      edits.push(...planUsage(usage!, variant, current).edits);
     }
-    edits.push(...planUsage(usage!, variant, current));
   } else if (axis) {
     targets.push(...(scope === "variant" ? [currentEntry!] : entries.filter((e) => !isDanger(e.name))));
     if (targets.length === 0) throw new Refusal("위험을 알리는 버튼만 있어 바꿀 버튼이 없습니다.");
@@ -126,7 +152,8 @@ function planShared(project: Project, shared: Shared, style: StyleItem, scope: A
    */
   const finals = [...expected.values()];
   const everyone = entries.length === targets.length && !added;
-  const nextBase = [...baseTokens, ...(everyone ? look : [])].filter((t) => finals.every((f) => f.includes(t)));
+  const fresh = "style" in wish ? look : unique(finals.flat()).filter((t) => !baseTokens.includes(t) && !entries.some((e) => e.tokens.includes(t)));
+  const nextBase = [...baseTokens, ...(everyone ? fresh : [])].filter((t) => finals.every((f) => f.includes(t)));
   const moved = baseTokens.filter((t) => !nextBase.includes(t));
   const hoisted = unique(nextBase.filter((t) => !baseTokens.includes(t)));
   if (moved.length > 0 || hoisted.length > 0) {
@@ -138,8 +165,12 @@ function planShared(project: Project, shared: Shared, style: StyleItem, scope: A
     const inBase = new Set(nextBase);
     if (targets.includes(entry)) {
       const wanted = expected.get(entry.name)!.filter((t) => !inBase.has(t));
-      // 통째로 다시 써야 종류마다 같은 순서로 적힌다
-      if (!sameSet(entry.tokens, wanted)) edits.push(...rewrite(entry.pieces, { remove: entry.tokens, append: wanted }));
+      if ("tweaks" in wish) {
+        edits.push(...rewrite(entry.pieces, { remove: entry.tokens.filter((t) => !wanted.includes(t)), append: wanted.filter((t) => !entry.tokens.includes(t)) }));
+      } else if (!sameSet(entry.tokens, wanted)) {
+        // 통째로 다시 써야 종류마다 같은 순서로 적힌다
+        edits.push(...rewrite(entry.pieces, { remove: entry.tokens, append: wanted }));
+      }
     } else {
       edits.push(...rewrite(entry.pieces, { prepend: moved.filter((t) => !entry.tokens.includes(t)) }));
     }
@@ -152,7 +183,14 @@ function planShared(project: Project, shared: Shared, style: StyleItem, scope: A
   return { edits, expected, variant };
 }
 
-function planUsage(usage: Usage, variant: string, current: string | null): TextEdit[] {
+const customName = (current: string) => {
+  const name = current.replace(/(-c|C)ustom\d*$/, "");
+  return /^[A-Za-z_$][\w$]*$/.test(name) ? `${name}Custom` : `${name}-custom`;
+};
+const isAppMade = (name: string) => /(-c|C)ustom\d*$/.test(name) || getStyle(name) !== undefined || getStyle(name.replace(/\d+$/, "")) !== undefined;
+
+/** variant가 null이면 종류는 그대로 두고 덧붙인 모양만 걷어 낸다 */
+function planUsage(usage: Usage, variant: string | null, current: string | null): { edits: TextEdit[]; look: string[] } {
   if (!usage.edit) throw new Refusal("이 버튼의 종류가 조건이나 변수로 정해져 있어 이 버튼만 안전하게 바꿀 수 없습니다.");
   const extras = usage.extras.filter((i): i is Exclude<Item, { t: "sep" }> => i.t !== "sep");
   const odd = extras.find((i) => i.t === "unknown" || i.t === "axis" || i.t === "compound" || (i.t === "maybe" && i.tokens.some((t) => roleOf(t) !== "layout")));
@@ -173,8 +211,8 @@ function planUsage(usage: Usage, variant: string, current: string | null): TextE
       edits.push({ file: usage.file, start, end: own.end, text: "" });
     } else edits.push(...rewrite(statics, { remove: look }));
   }
-  if (variant !== current) edits.push(editKey(usage, usage.edit, variant));
-  return edits;
+  if (variant !== null && variant !== current) edits.push(editKey(usage, usage.edit, variant));
+  return { edits, look };
 }
 
 function editKey(usage: Usage, edit: KeyEdit, variant: string): TextEdit {

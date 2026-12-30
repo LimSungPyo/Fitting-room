@@ -27,6 +27,8 @@ interface UiState {
   agents: AgentId[];
   /** 켜기 전에 무엇을 보내는지 알리는 중인지 */
   explaining: boolean;
+  /** 세부 조절 칸을 펼쳤는지 */
+  tweaking: boolean;
   bottomTab: BottomTab;
   overlay: Overlay | null;
   /** 대화상자가 떠 있는 동안 대상 화면 자리에 보여 줄 그림 */
@@ -45,6 +47,7 @@ export const useStore = create<UiState>(() => ({
   ask: null,
   agents: [],
   explaining: false,
+  tweaking: false,
   bottomTab: "changes",
   overlay: null,
   snapshot: null,

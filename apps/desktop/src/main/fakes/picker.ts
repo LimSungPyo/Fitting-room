@@ -1,5 +1,5 @@
 import type { PickedElement } from "@fitting-room/contract";
-import type { Picker, PickerOptions } from "@fitting-room/picker";
+import type { Measured, Picker, PickerOptions } from "@fitting-room/picker";
 import { BUTTON_FILE, PAGE_FILE } from "./project";
 
 const PAGE_SCRIPT = `(() => {
@@ -15,9 +15,11 @@ const PAGE_SCRIPT = `(() => {
     Object.assign(box.style, { left: rect.x - 3 + "px", top: rect.y - 3 + "px", width: rect.width + 2 + "px", height: rect.height + 2 + "px" });
   };
   const describe = (element) => {
+    last = element.dataset.line;
     const rect = element.getBoundingClientRect();
     return {
       tag: element.localName, text: element.textContent.trim(), className: element.className,
+      shape: shapeOf(element), backdrop: "#ffffff",
       look: { radius: 6, height: Math.round(rect.height), fontWeight: 500, lightness: 0.9 },
       rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
       line: Number(element.dataset.line), variant: element.dataset.variant || null,
@@ -26,6 +28,17 @@ const PAGE_SCRIPT = `(() => {
   const find = (target) => target instanceof Element ? target.closest("[data-line]") : null;
   let stop = null;
   let marks = [];
+  const shapeOf = (element) => {
+    const style = getComputedStyle(element);
+    const hex = (color) => "#" + color.match(/\\d+/g).slice(0, 3).map((v) => Number(v).toString(16).padStart(2, "0")).join("");
+    const round = (value) => Math.round(Number.parseFloat(value));
+    return {
+      paddingX: round(style.paddingLeft), paddingY: round(style.paddingTop), fontSize: round(style.fontSize), fontWeight: round(style.fontWeight),
+      borderWidth: round(style.borderTopWidth), radius: Math.min(30, round(style.borderTopLeftRadius)), borderColor: hex(style.borderTopColor),
+      background: style.backgroundColor === "rgba(0, 0, 0, 0)" ? null : hex(style.backgroundColor), color: hex(style.color),
+    };
+  };
+  let last = null;
   window.__fakePicker = {
     get picking() { return stop !== null; },
     pick() {
@@ -46,6 +59,21 @@ const PAGE_SCRIPT = `(() => {
     },
     cancel() { stop?.(null); },
     identify({ x, y }) { const element = find(document.elementFromPoint(x, y)); return element && describe(element); },
+    preview(tweaks) {
+      const element = document.querySelector('[data-line="' + last + '"]');
+      if (!element) return false;
+      element.style.cssText = tweaks ? "padding-inline:" + tweaks.paddingX + "px" : "";
+      return true;
+    },
+    measure() {
+      const element = document.querySelector('[data-line="' + last + '"]');
+      if (!element) return null;
+      const worn = element.style.cssText;
+      element.style.cssText = "";
+      const shape = shapeOf(element);
+      element.style.cssText = worn;
+      return { shape, backdrop: "#ffffff", borderStyle: null, look: describe(element).look };
+    },
     clear() { marks.forEach((mark) => mark.remove()); marks = []; },
     highlight(lines) {
       this.clear();
@@ -95,6 +123,8 @@ export function createFakePicker({ evaluate }: PickerOptions): Picker {
     cancel: async () => void (await call("cancel")),
     highlight: async (locations) => (await call("highlight", locations.map((item) => item.line))) as number,
     clearHighlight: async () => void (await call("clear")),
+    preview: async (tweaks) => (await call("preview", tweaks)) as boolean,
+    measure: async () => (await call("measure")) as Measured | null,
     identify: (point) => pickedFrom(call("identify", point)),
   };
 }

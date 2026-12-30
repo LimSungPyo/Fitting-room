@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { createPicker } from "@fitting-room/picker";
 import { expect, test } from "../e2e/app";
 import { createVueShop } from "./shop";
+import { dragTweak, styleOf } from "./tweak";
 
 const SLOW = { timeout: 90_000 };
 const VIEW = "src/views/BoardView.vue";
@@ -84,6 +85,19 @@ test("Vue: Tailwind 없이 원본에 CSS를 적어 화면에 반영하고 되돌
   await app.applyStyle("네온");
   for (const text of ["글쓰기", "더 보기"]) await expect.poll(color(text), SLOW).toBe(NEON);
   expect(await color("모두 삭제")()).toBe("rgb(198, 40, 40)");
+
+  // 세부 조절: 스타일을 입힌 공용 버튼과, 손대지 않은 버튼
+  await app.pick("더 보기");
+  await inspector.getByRole("radio", { name: /이 버튼만/ }).click();
+  const readAll = () => read(VIEW) + read(BUTTON);
+  const width = await dragTweak(app, { label: "테두리 두께", text: "더 보기", prop: "borderTopWidth", readCode: readAll });
+  expect(await styleOf(app, "글쓰기", "borderTopWidth")()).not.toBe(width);
+  await app.pick("편집");
+  await dragTweak(app, { label: "좌우 여백", text: "편집", prop: "paddingLeft", readCode: readAll });
+  await app.screenshot("32-vue-tweak");
+  const adjusted = readAll();
+  await page.getByRole("button", { name: "되돌리기" }).click();
+  await expect.poll(readAll).not.toBe(adjusted);
 
   // 라이브러리(vue-router)가 그린 링크
   await app.pick("도움말");

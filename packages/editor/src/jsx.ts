@@ -164,6 +164,10 @@ export function selectJsx(project: Project, picked: PickedElement): PlainSelecti
   const siteOf = ({ file: from, node: element }: Element): Site => ({
     file: from,
     location: locate(from, element),
+    ranges: () => {
+      const written = attribute(element, "className");
+      return written ? [{ start: written.start, end: written.end }] : [];
+    },
     problem: overridden(project, from, element) ? "펼친 props가 className을 덮어쓸 수 있어 안전하게 바꿀 수 없습니다." : null,
     change(add, drop) {
       const { module, connect } = destination(from);
@@ -231,7 +235,7 @@ export function selectJsx(project: Project, picked: PickedElement): PlainSelecti
     // 클래스를 뺀 파일이 쓰던 스타일도 치운다
     for (const name of [...changes.files.keys()]) needed.set(destination(project.file(name)!).path, needed.get(destination(project.file(name)!).path) ?? []);
     const sources = project.all().map((source) => changes.text(source.path));
-    for (const [target, classes] of needed) changes.set(target, updateStylesheet(changes.text(target), classes, (name) => sources.some((text) => mentions(text, name))));
+    for (const [target, classes] of needed) changes.set(target, updateStylesheet(changes.text(target), classes, (name) => sources.some((text) => mentions(text, name)), changes.tuned));
   }
   return { component, site, twins, fit, finish };
 }

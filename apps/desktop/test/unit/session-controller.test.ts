@@ -1,4 +1,5 @@
-import type { Analysis, EditResult, PickedElement, Session } from "@fitting-room/contract";
+import type { Analysis, EditResult, PickedElement, Session, Shape, Tweaks } from "@fitting-room/contract";
+import type { Measured } from "@fitting-room/picker";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -61,6 +62,10 @@ function setup(userData: string) {
       applied = true;
       return edit;
     }),
+    adjust: vi.fn<Services["editor"]["adjust"]>(async () => {
+      applied = true;
+      return edit;
+    }),
     undo: vi.fn<Services["editor"]["undo"]>(async () => {
       applied = false;
       return edit;
@@ -84,6 +89,8 @@ function setup(userData: string) {
     highlight: vi.fn(async () => 0),
     clearHighlight: vi.fn(async () => undefined),
     identify: vi.fn(async () => picked),
+    preview: vi.fn<(tweaks: Tweaks | null) => Promise<boolean>>(async () => true),
+    measure: vi.fn<() => Promise<Measured | null>>(async () => null),
   };
   const target = {
     load: vi.fn(),
@@ -152,6 +159,67 @@ describe("에이전트로 찾기", () => {
     context.controller.setAssistant({ agent: "claude", on: false });
     context.controller.setAgent("codex");
     expect(context.assistant.cancel).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("세부 조절", () => {
+  const shape: Shape = { paddingX: 16, paddingY: 8, fontSize: 14, fontWeight: 500, borderWidth: 0, radius: 6, borderColor: "#000000", background: "#ffffff", color: "#000000" };
+  const look = { radius: 6, height: 36, fontWeight: 500, lightness: 1 };
+  const measured = (patch: Partial<Shape>): Measured => ({ shape: { ...shape, ...patch }, backdrop: "#ffffff", borderStyle: null, look });
+  const now = () => context.controller.state.selection?.picked.shape;
+
+  beforeEach(async () => {
+    context.picker.pick.mockResolvedValue({ ...picked, shape });
+    await openAndPick();
+  });
+
+  it("미리보기는 코드를 고치지 않고, 적은 값은 화면에 나타날 때까지 덮어 둔다", async () => {
+    await context.controller.previewTweaks({ paddingX: 20 });
+    expect(context.picker.preview).toHaveBeenLastCalledWith({ paddingX: 20 });
+    expect(context.editor.adjust).not.toHaveBeenCalled();
+
+    context.picker.measure.mockResolvedValue(measured({}));
+    await context.controller.adjust({ paddingX: 20 }, "instance");
+    expect(context.picker.preview).toHaveBeenLastCalledWith({ paddingX: 20 });
+    expect(now()?.paddingX).toBe(20);
+    expect(context.controller.state).toMatchObject({ canUndo: true, busy: null });
+    // 기다리는 동안 다른 값을 움직여도 앞의 값이 옛것으로 돌아가 보이지 않는다
+    await context.controller.previewTweaks({ radius: 12 });
+    expect(context.picker.preview).toHaveBeenLastCalledWith({ paddingX: 20, radius: 12 });
+    context.picker.measure.mockResolvedValue(measured({ paddingX: 20 }));
+    await vi.waitFor(() => expect(context.picker.preview).toHaveBeenLastCalledWith(null));
+    expect(now()?.paddingX).toBe(20);
+  });
+
+  it("앞의 수정이 끝나기 전에 온 조절도 버리지 않고 차례로 적는다", async () => {
+    const first = deferred<EditResult>();
+    context.editor.adjust.mockReturnValueOnce(first.promise);
+    const both = [context.controller.adjust({ paddingX: 20 }, "instance"), context.controller.adjust({ paddingX: 21 }, "instance")];
+    await Promise.resolve();
+    expect(context.editor.adjust).toHaveBeenCalledTimes(1);
+    first.resolve(edit);
+    await Promise.all(both);
+    expect(context.editor.adjust.mock.calls.map(([, , tweaks]) => tweaks)).toEqual([{ paddingX: 20 }, { paddingX: 21 }]);
+    expect(now()?.paddingX).toBe(21);
+  });
+
+  it("실패하면 미리보기를 걷고 이유를 알린다", async () => {
+    context.editor.adjust.mockRejectedValueOnce(new Error("고칠 수 없습니다."));
+    await context.controller.previewTweaks({ paddingX: 20 });
+    await context.controller.adjust({ paddingX: 20 }, "instance");
+    expect(context.picker.preview).toHaveBeenLastCalledWith(null);
+    expect(context.notices()).toContain("고칠 수 없습니다.");
+    expect(now()).toEqual(shape);
+    expect(context.controller.state.canUndo).toBe(false);
+  });
+
+  it("되돌리면 화면에서 다시 잰 값으로 바꾼다", async () => {
+    context.picker.measure.mockResolvedValue(measured({ paddingX: 20 }));
+    await context.controller.adjust({ paddingX: 20 }, "instance");
+    await context.controller.undo();
+    context.picker.measure.mockResolvedValue(measured({}));
+    await vi.waitFor(() => expect(now()?.paddingX).toBe(16));
+    await context.controller.clearSelection();
   });
 });
 

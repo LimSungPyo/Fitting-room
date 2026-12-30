@@ -1,12 +1,15 @@
 /// <reference lib="dom" />
 /// <reference lib="dom.iterable" />
-import type { Point, RawPick, RawScan, PollResult, ChunkLine, VueLevel } from "./types";
+import type { Tweaks } from "@fitting-room/contract";
+import type { Point, RawMeasure, RawPick, Spot, RawScan, PollResult, ChunkLine, VueLevel } from "./types";
 
 export interface PageApi {
   start(id: string): void;
   poll(id: string): PollResult;
   cancel(id?: string): void;
   identify(point: Point): RawPick | null;
+  preview(spot: Spot, tweaks: Tweaks | null): boolean;
+  measure(spot: Spot): RawMeasure | null;
   /** 늦게 설치돼 다시 그리는 중이면 끝날 때까지 기다린다 */
   ready(): Promise<void>;
   /** 화면의 모든 요소가 어떤 스택에서 만들어졌는지 모은다 */
@@ -312,18 +315,121 @@ export function installPage(globalName: string): void {
     return names;
   };
 
-  /** oklch처럼 어떤 방식으로 적힌 색이든, 흰 바탕에 놓았을 때의 색으로 읽는다 */
-  const colorOf = (style: CSSStyleDeclaration): [number, number, number] => {
-    const context = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
-    if (!context) return [255, 255, 255];
-    context.fillStyle = "#fff";
-    context.fillRect(0, 0, 1, 1);
-    // 그라데이션이면 첫 색으로 본다
-    const first = /gradient\(.*?((?:rgba?|oklch|oklab|lab|lch|color)\([^)]*\)|#[0-9a-f]+)/.exec(style.backgroundImage)?.[1];
-    context.fillStyle = first ?? style.backgroundColor;
-    context.fillRect(0, 0, 1, 1);
-    const [r, g, b] = context.getImageData(0, 0, 1, 1).data;
+  const GRADIENT = /gradient\(.*?((?:rgba?|oklch|oklab|lab|lch|color)\([^)]*\)|#[0-9a-f]+)/;
+  const canvas = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  /** oklch처럼 어떤 방식으로 적힌 색이든, 앞의 색 위에 차례로 겹쳐 놓았을 때의 색으로 읽는다 */
+  const paint = (...colors: string[]): [number, number, number] => {
+    if (!canvas) return [255, 255, 255];
+    for (const color of ["#fff", ...colors]) {
+      canvas.fillStyle = color;
+      canvas.fillRect(0, 0, 1, 1);
+    }
+    const [r, g, b] = canvas.getImageData(0, 0, 1, 1).data;
     return [r!, g!, b!];
+  };
+  const hex = (rgb: number[]) => `#${rgb.map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+  // 그라데이션이면 첫 색으로 본다
+  const fillOf = (style: CSSStyleDeclaration) => GRADIENT.exec(style.backgroundImage)?.[1] ?? style.backgroundColor;
+  const isClear = (color: string) => /^(transparent|rgba\(.*, 0\)|.*\/ 0\))$/.test(color);
+
+  // ── 미리보기 ────────────────────────────────────────
+  const spotOf = (element: Element): Spot => {
+    const path: number[] = [];
+    for (let at = element; at !== document.body && at.parentElement; at = at.parentElement) path.unshift([...at.parentElement.children].indexOf(at));
+    return { path, tag: element.tagName, text: (element.textContent ?? "").trim() };
+  };
+  let last: Element | null = null;
+  const findSpot = ({ path, tag, text }: Spot): HTMLElement | null => {
+    // 컴포넌트가 새로 그려지면 요소가 바뀐다. 자리와 글자가 같을 때만 같은 것으로 본다
+    if (!last?.isConnected) {
+      let at: Element | undefined = document.body;
+      for (const index of path) at = at?.children[index];
+      last = at?.tagName === tag && (at.textContent ?? "").trim() === text ? at : null;
+    }
+    return last as HTMLElement | null;
+  };
+
+  type Inline = { element: HTMLElement; saved: [string, string, string][]; css: Record<string, string> };
+  let previewing: Inline | null = null;
+  const dress = (element: HTMLElement, css: Record<string, string>): Inline => {
+    const saved = Object.keys(css).map((key): Inline["saved"][number] => [key, element.style.getPropertyValue(key), element.style.getPropertyPriority(key)]);
+    for (const key in css) element.style.setProperty(key, css[key]!, "important");
+    return { element, saved, css };
+  };
+  const undress = ({ element, saved }: Inline) => {
+    for (const [key, value, priority] of saved) {
+      if (value) element.style.setProperty(key, value, priority);
+      else element.style.removeProperty(key);
+    }
+    if (element.getAttribute("style") === "") element.removeAttribute("style");
+  };
+
+  const measure = (element: HTMLElement): RawMeasure => {
+    const worn = previewing?.element === element ? previewing : null;
+    if (worn) undress(worn);
+    // 바뀌는 도중의 값이 아니라 다 바뀐 값을 읽는다
+    const still = dress(element, { transition: "none", animation: "none" });
+    const style = getComputedStyle(element);
+    const px = (value: string) => Number.parseFloat(value) || 0;
+    const rect = element.getBoundingClientRect();
+    const height = element.offsetHeight || rect.height;
+    const width = element.offsetWidth || rect.width;
+    const rounded = px(style.borderTopLeftRadius) * (style.borderTopLeftRadius.includes("%") ? Math.min(width, height) / 100 : 1);
+    const borderStyle = style.borderTopStyle === "none" || style.borderTopStyle === "hidden" ? null : style.borderTopStyle;
+
+    let paddingY = (px(style.paddingTop) + px(style.paddingBottom)) / 2;
+    if (style.display !== "inline" && element.offsetHeight) {
+      const bare = dress(element, { height: "auto", "min-height": "0", "padding-block": "0", "align-self": "flex-start" });
+      paddingY = Math.max(0, (height - element.offsetHeight) / 2);
+      undress(bare);
+    }
+    let behind = "#fff";
+    for (let at = element.parentElement; at; at = at.parentElement) {
+      const fill = fillOf(getComputedStyle(at));
+      if (isClear(fill)) continue;
+      behind = fill;
+      break;
+    }
+    const fill = fillOf(style);
+    const result: RawMeasure = {
+      shape: {
+        paddingX: Math.round((px(style.paddingLeft) + px(style.paddingRight)) / 2),
+        paddingY: Math.round(paddingY),
+        fontSize: Math.round(px(style.fontSize)),
+        fontWeight: Math.min(900, Math.max(100, Math.round(px(style.fontWeight) / 100) * 100)),
+        // 화면을 줄여 보면 브라우저가 두께를 픽셀에 맞춰 내림한다
+        borderWidth: borderStyle ? Math.ceil(px(style.borderTopWidth) - 0.01) : 0,
+        radius: rounded > 0 && rounded >= Math.min(width, height) / 2 ? 9999 : Math.round(rounded),
+        borderColor: hex(paint(behind, fill, style.borderTopColor)),
+        background: isClear(fill) ? null : hex(paint(behind, fill)),
+        color: hex(paint(behind, fill, style.color)),
+      },
+      backdrop: hex(paint(behind)),
+      borderStyle,
+      height,
+      radius: rounded,
+      rgb: paint(fill),
+    };
+    undress(still);
+    if (worn) previewing = dress(element, worn.css);
+    return result;
+  };
+
+  const tweakCss = (element: HTMLElement, tweaks: Tweaks): Record<string, string> => {
+    const css: Record<string, string> = { transition: "none" };
+    if (tweaks.paddingX !== undefined) css["padding-inline"] = `${tweaks.paddingX}px`;
+    if (tweaks.paddingY !== undefined) Object.assign(css, { height: "auto", "min-height": "0", "padding-block": `${tweaks.paddingY}px` });
+    if (tweaks.fontSize !== undefined) css["font-size"] = `${tweaks.fontSize}px`;
+    if (tweaks.fontWeight !== undefined) css["font-weight"] = String(tweaks.fontWeight);
+    if (tweaks.radius !== undefined) css["border-radius"] = `${tweaks.radius}px`;
+    if (tweaks.borderWidth !== undefined) {
+      if (/^(none|hidden)$/.test(getComputedStyle(element).borderTopStyle)) css["border-style"] = "solid";
+      css["border-width"] = `${tweaks.borderWidth}px`;
+    }
+    if (tweaks.borderColor !== undefined) css["border-color"] = tweaks.borderColor;
+    if (tweaks.background !== undefined) Object.assign(css, { "background-image": "none", "background-color": tweaks.background });
+    if (tweaks.color !== undefined) css.color = tweaks.color;
+    return css;
   };
 
   const describe = (element: Element): RawPick => {
@@ -335,14 +441,15 @@ export function installPage(globalName: string): void {
     const text = (element.textContent || element.getAttribute("aria-label") ||
       (element as HTMLInputElement).value || (element as HTMLInputElement).placeholder || "");
     const px = (value: string) => Number.parseFloat(value) || 0;
-    const isTransparent = /^(transparent|rgba\(.*, 0\)|.*\/ 0\))$/.test(style.backgroundColor);
+    last = element;
     return {
       tag: element.tagName.toLowerCase(),
       text: String(text).replace(/\s+/g, " ").trim().slice(0, 200),
       className: element.getAttribute("class") ?? "",
       rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
       hops: hops.map(({ name, stack }) => ({ name, stack })),
-      look: { fontWeight: px(style.fontWeight), rgb: colorOf(style) },
+      spot: spotOf(element),
+      measure: measure(element as HTMLElement),
       features: {
         role: element.getAttribute("role"),
         inputType: element.tagName === "INPUT" ? (element as HTMLInputElement).type : null,
@@ -350,7 +457,7 @@ export function installPage(globalName: string): void {
         editable: (element as HTMLElement).isContentEditable === true,
         components: rootComponentsOf(element, hops),
         childElements: element.childElementCount,
-        filled: !isTransparent || style.backgroundImage !== "none",
+        filled: !isClear(style.backgroundColor) || style.backgroundImage !== "none",
         bordered: px(style.borderTopWidth) > 0 && px(style.borderLeftWidth) > 0 && style.borderTopStyle !== "none",
         shadow: style.boxShadow !== "none" && !/^(rgba\(0, 0, 0, 0\) 0px 0px 0px 0px(, )?)+$/.test(style.boxShadow),
         radius: px(style.borderTopLeftRadius),
@@ -578,6 +685,17 @@ export function installPage(globalName: string): void {
     identify(point) {
       const element = elementAt(point);
       return element ? describe(element) : null;
+    },
+    preview(spot, tweaks) {
+      if (previewing) undress(previewing);
+      previewing = null;
+      const element = findSpot(spot);
+      if (element && tweaks) previewing = dress(element, tweakCss(element, tweaks));
+      return element !== null;
+    },
+    measure(spot) {
+      const element = findSpot(spot);
+      return element && measure(element);
     },
     scan() {
       flushWaiting();
