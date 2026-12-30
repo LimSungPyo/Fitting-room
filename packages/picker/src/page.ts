@@ -312,6 +312,20 @@ export function installPage(globalName: string): void {
     return names;
   };
 
+  /** oklch처럼 어떤 방식으로 적힌 색이든, 흰 바탕에 놓았을 때의 색으로 읽는다 */
+  const colorOf = (style: CSSStyleDeclaration): [number, number, number] => {
+    const context = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+    if (!context) return [255, 255, 255];
+    context.fillStyle = "#fff";
+    context.fillRect(0, 0, 1, 1);
+    // 그라데이션이면 첫 색으로 본다
+    const first = /gradient\(.*?((?:rgba?|oklch|oklab|lab|lch|color)\([^)]*\)|#[0-9a-f]+)/.exec(style.backgroundImage)?.[1];
+    context.fillStyle = first ?? style.backgroundColor;
+    context.fillRect(0, 0, 1, 1);
+    const [r, g, b] = context.getImageData(0, 0, 1, 1).data;
+    return [r!, g!, b!];
+  };
+
   const describe = (element: Element): RawPick => {
     flushWaiting();
     forgetVue();
@@ -328,6 +342,7 @@ export function installPage(globalName: string): void {
       className: element.getAttribute("class") ?? "",
       rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
       hops: hops.map(({ name, stack }) => ({ name, stack })),
+      look: { fontWeight: px(style.fontWeight), rgb: colorOf(style) },
       features: {
         role: element.getAttribute("role"),
         inputType: element.tagName === "INPUT" ? (element as HTMLInputElement).type : null,

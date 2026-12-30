@@ -1,4 +1,6 @@
 import type { StyleItem } from "@fitting-room/contract";
+import { adapted } from "./adapted.ts";
+import { collection } from "./collection.ts";
 
 // 끈 상태에서는 hover·active도 막아야 색이 바뀌지 않는다
 const DISABLED = "disabled:pointer-events-none disabled:opacity-50";
@@ -22,7 +24,7 @@ function button(
   };
 }
 
-export const styles: StyleItem[] = [
+const originals: StyleItem[] = [
   button("mono", "모노", "장식 없이 옅은 회색 면만 남긴 조용한 버튼", ["미니멀", "차분한"], [
     "cursor-pointer rounded-md bg-stone-200 px-4 py-2 text-sm font-medium text-stone-900",
     "transition-colors duration-150 hover:bg-stone-300 active:bg-stone-400",
@@ -76,6 +78,4 @@ export const styles: StyleItem[] = [
   ]),
 ];
 
-export function getStyle(id: string): StyleItem | undefined {
-  return styles.find((style) => style.id === id);
-}
+export const definitions: StyleItem[] = [...originals, ...adapted, ...collection];

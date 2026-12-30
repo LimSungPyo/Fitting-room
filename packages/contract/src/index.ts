@@ -71,6 +71,8 @@ export interface PickedElement {
   text: string;
   className: string;
   rect: { x: number; y: number; width: number; height: number };
+  /** 지금 화면에 보이는 모양. "더 둥글게"처럼 견줄 때 쓴다 */
+  look?: Pick<StyleTraits, "radius" | "height" | "fontWeight" | "lightness">;
   kind: ComponentKind;
   /** 0~1. 규칙이 얼마나 확실한지 */
   confidence: number;
@@ -79,6 +81,30 @@ export interface PickedElement {
 }
 
 // ── catalog ─────────────────────────────────────────
+export const HUES = ["neutral", "red", "orange", "yellow", "green", "blue", "purple", "pink"] as const;
+export type Hue = (typeof HUES)[number];
+
+/** 0은 검정, 1은 하양. 사람 눈에 보이는 밝기에 맞춘다 */
+export function lightnessOf([r, g, b]: readonly [number, number, number]): number {
+  const linear = [r, g, b].map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)) as [number, number, number];
+  return Number(Math.cbrt(0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]).toFixed(3));
+}
+
+/** 조건으로 거르고 견줄 때 쓰는 수치 */
+export interface StyleTraits {
+  /** px. 높이의 절반을 넘지 않는다 */
+  radius: number;
+  height: number;
+  fontWeight: number;
+  /** 바탕의 밝기. 0은 검정, 1은 하양. 바탕이 없으면 1 */
+  lightness: number;
+  hue: Hue;
+  look: "filled" | "gradient" | "outline" | "text";
+  bordered: boolean;
+  /** 바깥으로 그림자가 있는지 */
+  raised: boolean;
+}
+
 export interface StyleItem {
   id: string;
   kind: ComponentKind;
@@ -87,6 +113,7 @@ export interface StyleItem {
   /** 모양 전부. 배치(margin, width, flex-1 등) 클래스는 넣지 않는다 */
   className: string;
   tags: string[];
+  traits?: StyleTraits;
   source: { origin: "original" } | { origin: "adapted"; url: string; license: string };
 }
 

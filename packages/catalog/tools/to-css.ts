@@ -78,13 +78,15 @@ function substitute(text: string, vars: Vars, depth = 0): string {
 
 function compute(property: string, raw: string, vars: Vars): string {
   let value = substitute(raw, vars);
-  value = value.replace(/oklch\(([\d.]+)% ([\d.]+) ([\d.]+)\)/g, (_, l, c, h) => toHex(Number(l) / 100, Number(c), Number(h)));
+  value = value.replace(/oklch\(([\d.]+)% ([\d.]+) ([\d.]+|none)\)/g, (_, l, c, h) => toHex(Number(l) / 100, Number(c), h === "none" ? 0 : Number(h)));
   // Less는 "/"를 나눗셈으로 볼 수 있어 색은 모두 16진수로 적는다
   value = value.replace(/rgb\((\d+) (\d+) (\d+) \/ ([\d.]+)\)/g, (_, r, g, b, a) => hex([Number(r), Number(g), Number(b), Math.round(Number(a) * 255)]));
   value = value.replace(/([\d.]+)rem/g, (_, n) => `${round(Number(n) * 16)}px`);
   value = replaceCalls(value, "calc", (args) => {
     if (args.includes("infinity")) return "9999px";
-    const found = /^([\d.]+)(px|em)? ([*/]) (-?[\d.]+)(px)?$/.exec(args.trim());
+    const sum = /^(-?[\d.]+)px \+ (-?[\d.]+)px$/.exec(args.trim());
+    if (sum) return `${round(Number(sum[1]) + Number(sum[2]))}px`;
+    const found = /^(-?[\d.]+)(px|em)? ([*/]) (-?[\d.]+)(px)?$/.exec(args.trim());
     if (!found) throw new Error(`계산할 수 없는 식: ${args}`);
     const [, left, unit = "", operator, right, tail = ""] = found;
     return round(operator === "*" ? Number(left) * Number(right) : Number(left) / Number(right)) + (unit || tail);
@@ -100,6 +102,7 @@ function compute(property: string, raw: string, vars: Vars): string {
     return hex(mixed >= 1 ? rgb : [...rgb, Math.round(mixed * 255)]);
   });
   if (property === "transition-property") value = value.split(/,\s*/).filter((name) => !name.startsWith("--")).join(", ");
+  if (/var\(|oklch|color-mix/.test(value)) throw new Error(`다 풀지 못한 값: ${property}: ${value}`);
   // 아무것도 그리지 않는 그림자 층은 뺀다
   if (property === "box-shadow") value = value.split(/,\s*(?![^(]*\))/).filter((layer) => layer !== "0 0 #0000").join(", ") || "none";
   return value.replace(/\s+/g, " ").trim();

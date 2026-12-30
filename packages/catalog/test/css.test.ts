@@ -5,7 +5,7 @@ import { toCss } from "../tools/to-css";
 
 describe("일반 CSS", () => {
   it.each(styles)("$id: 저장해 둔 것이 지금 Tailwind 클래스와 같다(다르면 build:css)", async ({ id, className }) => {
-    expect((generated as Record<string, unknown>)[id]).toEqual(await toCss(className));
+    expect((generated as Record<string, unknown>)[id]).toEqual({ className, rules: await toCss(className) });
   });
 
   it.each(styles)("$id: 변수나 Tailwind 문법이 남지 않고, 모든 상태가 있다", ({ id }) => {

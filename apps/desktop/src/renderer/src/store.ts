@@ -1,11 +1,15 @@
 import type { ApplyScope, StyleItem } from "@fitting-room/contract";
 import type { AppState, LogLine, Notice } from "@shared/ipc";
+import { NO_FILTER, type StyleFilter } from "@shared/style-filter";
 import { create } from "zustand";
 import { api } from "./api";
 
 const MAX_LOG_LINES = 5000;
 export type Overlay = "palette" | "close-prompt";
 export type BottomTab = "changes" | "logs";
+
+/** Claude에게 물어 받은 결과 */
+export type Ask = { request: string; selectionId: number } & ({ status: "asking" } | { status: "failed"; message: string } | { status: "done"; ids: string[]; reason: string });
 
 interface UiState {
   app: AppState;
@@ -15,6 +19,8 @@ interface UiState {
   notice: Notice | null;
   /** 사용자가 고른 적용 범위. 지금 요소에서 쓸 수 있는지는 activeScope가 판단한다 */
   scope: ApplyScope;
+  filter: StyleFilter;
+  ask: Ask | null;
   bottomTab: BottomTab;
   overlay: Overlay | null;
   /** 대화상자가 떠 있는 동안 대상 화면 자리에 보여 줄 그림 */
@@ -29,6 +35,8 @@ export const useStore = create<UiState>(() => ({
   logs: [],
   notice: null,
   scope: "instance",
+  filter: NO_FILTER,
+  ask: null,
   bottomTab: "changes",
   overlay: null,
   snapshot: null,

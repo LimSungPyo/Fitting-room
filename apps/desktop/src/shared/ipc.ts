@@ -27,7 +27,12 @@ export interface LayoutSettings {
 export interface Settings {
   device: DeviceId;
   layout: LayoutSettings;
+  /** 스타일을 찾을 때 이 PC의 Claude Code를 쓸지. 사용자가 켜야만 쓴다 */
+  assistant: boolean;
 }
+
+/** message가 null이면 새로 묻거나 그만둬서 버린 답이다 */
+export type AskResult = { ok: true; ids: string[]; reason: string } | { ok: false; message: string | null };
 
 export interface RecentProject {
   dir: string;
@@ -143,6 +148,11 @@ export interface FittingRoomApi {
   clearSelection(): Promise<void>;
   setHighlight(scope: ApplyScope | null): Promise<void>;
   applyStyle(input: { styleId: string; scope: ApplyScope }): Promise<void>;
+  isAssistantAvailable(): Promise<boolean>;
+  setAssistant(on: boolean): Promise<void>;
+  /** 고른 요소에 맞는 스타일을 Claude에게 찾게 한다 */
+  askStyles(request: string): Promise<AskResult>;
+  cancelAsk(): Promise<void>;
   undo(): Promise<void>;
   redo(): Promise<void>;
   /** 여는 도중의 질문에 답한다. null이면 그만 연다 */
@@ -177,6 +187,10 @@ export const API_METHODS = [
   "clearSelection",
   "setHighlight",
   "applyStyle",
+  "isAssistantAvailable",
+  "setAssistant",
+  "askStyles",
+  "cancelAsk",
   "undo",
   "redo",
   "answerQuestion",

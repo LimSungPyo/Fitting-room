@@ -5,6 +5,9 @@ directories:
 files:
   - out
   - "!node_modules"
+extraResources:
+  - from: ../../packages/catalog/THIRD-PARTY-NOTICES.md
+    to: THIRD-PARTY-NOTICES.md
 publish: null
 npmRebuild: false
 electronLanguages: [ko, en]

@@ -5,6 +5,7 @@ import type { ApplyScope, PickedElement, RunnerEvent, RunnerQuestion, Session } 
 import type {
   AppEvent,
   AppState,
+  AskResult,
   CloseDecision,
   CloseReason,
   LayoutSettings,
@@ -13,6 +14,7 @@ import type {
   Notice,
   ProjectState,
 } from "../shared/ipc";
+import { currentLook } from "../shared/style-filter";
 import type { RecoveryStore } from "./recovery-store";
 import { remapPicked } from "./remap";
 import type { Picker, Services } from "./services";
@@ -155,6 +157,7 @@ export class SessionController {
    */
   async shutdown(limitMs = SHUTDOWN_LIMIT_MS): Promise<boolean> {
     this.#shuttingDown = true;
+    this.#services.assistant.cancel();
     if (this.#session || this.#opening) {
       const message = this.#opening ? "시작하던 작업을 멈추고 정리하고 있습니다. 끝나면 앱이 꺼집니다." : null;
       this.#set({ shutdown: { status: "cleaning", message } });
@@ -580,6 +583,20 @@ export class SessionController {
       this.notify("info", `‘${style.name}’ 스타일을 적용했습니다. 파일 ${result.files.length}개`);
       return result.files;
     });
+  }
+
+  setAssistant(on: boolean): void {
+    if (!on) this.#services.assistant.cancel();
+    this.#store.update({ assistant: on });
+    this.#set({ settings: this.#store.settings });
+  }
+
+  async askStyles(request: string): Promise<AskResult> {
+    const { selection, applied, settings } = this.#state;
+    if (!settings.assistant || !selection) return { ok: false, message: null };
+    const { styles, assistant } = this.#services;
+    const current = currentLook(selection.picked, styles.find((style) => style.id === applied?.styleId));
+    return assistant.ask(request, styles.filter((style) => style.kind === selection.picked.kind), current);
   }
 
   async undo(): Promise<void> {

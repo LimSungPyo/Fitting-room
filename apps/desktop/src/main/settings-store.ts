@@ -9,11 +9,12 @@ const MAX_RECENTS = 10;
 const DEFAULT_SETTINGS: Settings = {
   device: "pc",
   layout: { leftWidth: 320, leftCollapsed: false, bottomHeight: 260, bottomCollapsed: false },
+  assistant: false,
 };
 
 const fileSchema = z.object({
   version: z.literal(1),
-  settings: z.object({ device: deviceSchema, layout: layoutSchema }),
+  settings: z.object({ device: deviceSchema, layout: layoutSchema, assistant: z.boolean().default(false) }),
   recents: z.array(z.object({ dir: z.string(), openedAt: z.number() })),
 });
 type FileData = z.infer<typeof fileSchema>;

@@ -16,10 +16,12 @@ const BLACK: Rgb = [0, 0, 0];
 function themeColor(name: string): Rgb {
   if (name === "white") return WHITE;
   if (name === "black") return BLACK;
-  const found = theme.match(new RegExp(`--color-${name}: oklch\\(([\\d.]+)% ([\\d.]+) ([\\d.]+)\\)`));
+  const digits = /^\[?#([0-9a-f]{6})\]?$/.exec(name)?.[1];
+  if (digits) return digits.match(/../g)!.map((part) => Number.parseInt(part, 16) / 255) as Rgb;
+  const found = theme.match(new RegExp(`--color-${name}: oklch\\(([\\d.]+)% ([\\d.]+) ([\\d.]+|none)\\)`));
   if (!found) throw new Error(`테마에 없는 색: ${name}`);
   const L = Number(found[1]) / 100;
-  const hue = (Number(found[3]) * Math.PI) / 180;
+  const hue = ((found[3] === "none" ? 0 : Number(found[3])) * Math.PI) / 180;
   const a = Number(found[2]) * Math.cos(hue);
   const b = Number(found[2]) * Math.sin(hue);
   const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
@@ -55,9 +57,10 @@ function worstContrast(className: string, state: "" | "hover:" | "active:"): num
       .flatMap((prefix) => tokens.filter((t) => t.startsWith(prefix)).map((t) => t.slice(prefix.length)))
       .filter((t) => pattern.test(t))
       .at(-1);
-  const color = "(?:white|black|transparent|[a-z]+-\\d+)(?:\\/\\d+)?$";
+  const color = "(?:white|black|transparent|[a-z]+-\\d+|\\[#[0-9a-f]{6}\\])(?:\\/\\d+)?$";
   const text = themeColor(pick(new RegExp(`^text-${color}`))!.slice("text-".length));
-  const surfaces = ["bg", "from", "to"].flatMap((p) => pick(new RegExp(`^${p}-${color}`))?.slice(p.length + 1) ?? []);
+  const gradient = pick(/^bg-\[linear-gradient/)?.match(/#[0-9a-f]{6}/g) ?? [];
+  const surfaces = [...gradient, ...["bg", "from", "to"].flatMap((p) => pick(new RegExp(`^${p}-${color}`))?.slice(p.length + 1) ?? [])];
   const results = surfaces.flatMap((surface) => {
     if (surface === "transparent") return [contrast(text, WHITE)];
     const [name, alpha] = surface.split("/") as [string, string?];
@@ -72,16 +75,26 @@ function worstContrast(className: string, state: "" | "hover:" | "active:"): num
 }
 
 describe("스타일 모음", () => {
-  it("버튼 스타일 10개가 있고 id와 모양이 겹치지 않는다", () => {
-    expect(styles).toHaveLength(10);
-    expect(new Set(styles.map((s) => s.id)).size).toBe(10);
-    expect(new Set(styles.map((s) => s.className)).size).toBe(10);
+  it("버튼 스타일이 100개 넘게 있고 id와 모양이 겹치지 않는다", () => {
+    expect(styles.length).toBeGreaterThan(100);
+    expect(new Set(styles.map((s) => s.id)).size).toBe(styles.length);
+    expect(new Set(styles.map((s) => s.className)).size).toBe(styles.length);
+    expect(new Set(styles.map((s) => s.name)).size).toBe(styles.length);
+    // 클래스 이름 끝의 -kind, -this, -fit과 헷갈리지 않게 한 낱말로만 짓는다
+    expect(styles.filter((s) => !/^[a-z0-9]+$/.test(s.id))).toEqual([]);
     expect(styles.every((s) => s.kind === "button")).toBe(true);
   });
 
   it("id로 찾고, 없는 id에는 undefined를 돌려준다", () => {
     for (const style of styles) expect(getStyle(style.id)).toBe(style);
     expect(getStyle("없는-스타일")).toBeUndefined();
+  });
+
+  it("가져온 것은 출처와 라이선스를 밝히고 고지 문서에 담는다", () => {
+    const notices = readFileSync(new URL("../THIRD-PARTY-NOTICES.md", import.meta.url), "utf8");
+    for (const { source } of styles) {
+      if (source.origin === "adapted") expect(notices).toContain(source.url.split("/").slice(0, 5).join("/"));
+    }
   });
 
   describe.each(styles)("$id", ({ className }) => {

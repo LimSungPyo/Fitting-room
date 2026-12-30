@@ -9,6 +9,7 @@ import { KIND_LABEL, locationLabel, scopeLabel } from "@/lib/labels";
 import { cn } from "@/lib/utils";
 import { activeScope, useStore } from "@/store";
 import { Shortcut } from "./shortcut";
+import { AskNote, StyleSearch, useFound } from "./style-search";
 import { Button } from "./ui/button";
 import { RadioGroup, RadioGroupItem } from "./ui/radio-group";
 
@@ -175,7 +176,8 @@ function StyleRow({ style, sample, scope }: { style: StyleItem; sample: string; 
     if (scope && !busy) void api.applyStyle({ styleId: style.id, scope });
   };
   return (
-    <li className={cn("relative border-b", applied && "bg-selected", !scope && "opacity-50")}>
+    // 화면 밖의 미리보기는 그리지 않아, 스타일이 많아도 느려지지 않는다
+    <li className={cn("relative border-b [contain-intrinsic-size:auto_138px] [content-visibility:auto]", applied && "bg-selected", !scope && "opacity-50")}>
       <button
         type="button"
         aria-label={`${style.name} 적용`}
@@ -212,10 +214,11 @@ function StyleList({ selection }: { selection: SelectionState }) {
   const scope = useStore(activeScope);
   const { kind, text } = selection.picked;
   const matching = styles.filter((style) => style.kind === kind);
+  const found = useFound(matching, selection);
   return (
     <section>
       <h3 className="px-3 pt-3 pb-1.5 text-xs font-semibold text-muted-foreground">
-        스타일{matching.length > 0 && ` ${matching.length}개`}
+        스타일{matching.length > 0 && ` ${found.length === matching.length ? "" : `${found.length}/`}${matching.length}개`}
       </h3>
       {matching.length === 0 ? (
         <p className="px-3 pb-3 text-muted-foreground">
@@ -228,8 +231,11 @@ function StyleList({ selection }: { selection: SelectionState }) {
           {!scope && selection.analysis?.scopes.some((option) => option.available) && (
             <p className="px-3 pb-2">위에서 적용 범위를 먼저 고르세요.</p>
           )}
-          <ul>
-            {matching.map((style) => (
+          <StyleSearch canCompare={selection.picked.look !== undefined} selectionId={selection.id} />
+          <AskNote />
+          {found.length === 0 && <p className="px-3 pb-3 text-muted-foreground">맞는 스타일이 없습니다. 조건을 줄여 보세요.</p>}
+          <ul aria-label="스타일">
+            {found.map((style) => (
               <StyleRow key={style.id} style={style} sample={text.slice(0, 20) || "버튼"} scope={scope} />
             ))}
           </ul>

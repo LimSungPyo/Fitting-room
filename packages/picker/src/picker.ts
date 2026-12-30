@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { PickedElement } from "@fitting-room/contract";
+import { lightnessOf } from "@fitting-room/contract";
 import { classify } from "./kind";
 import { installPage, PAGE_GLOBAL, type PageApi } from "./page";
 import { createResolver, type StackResult } from "./resolver";
@@ -56,6 +57,12 @@ export function createPicker({ evaluate, url, pathMappings, readSource }: Picker
       text: raw.text,
       className: raw.className,
       rect: raw.rect,
+      look: {
+        radius: Math.round(Math.min(raw.features.radius, raw.rect.height / 2)),
+        height: Math.round(raw.rect.height),
+        fontWeight: raw.look.fontWeight,
+        lightness: lightnessOf(raw.look.rgb),
+      },
       ...classify(raw),
       chain: chain.length > 0 ? chain : [{ name: raw.tag, location: null }],
     };
