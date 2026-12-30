@@ -127,6 +127,7 @@ export function createFakeEditor(): Editor {
       return move(dir, 1)!;
     },
 
+    adjust: () => Promise.reject(new Error("가짜 편집기는 세부 조절을 하지 않습니다.")),
     undo: async (dir) => move(dir, -1),
     redo: async (dir) => move(dir, 1),
     async changes(dir) {

@@ -1,9 +1,12 @@
-import { parseStyleClass, styleClass, type StyleReach } from "@fitting-room/catalog";
-import type { Analysis, ApplyScope, EditResult, PickedElement, ScopeOption, SourceLocation, StyleItem } from "@fitting-room/contract";
+import { fullRules, getStyle, isTuned, parseStyleClass, printRules, readRules, styleClass } from "@fitting-room/catalog";
+import type { CssRule, StyleReach } from "@fitting-room/catalog";
+import type { Analysis, ApplyScope, EditResult, PickedElement, ScopeOption, SourceLocation, StyleItem, Tweaks } from "@fitting-room/contract";
 import { applyEdits, type TextEdit } from "./edits";
 import { Refusal } from "./errors";
 import { isDanger } from "./plan";
 import type { Project, SourceFile } from "./project";
+import { blockOf, type Tuned } from "./stylesheet";
+import { isPadding, lockedProps, propsOf, retuneRules, SIZED, SQUARE } from "./tweaks";
 
 /** 종류가 이 값들일 때만(또는 아닐 때만) 붙인다 */
 export interface Condition {
@@ -28,6 +31,8 @@ export interface Site {
   location: SourceLocation;
   /** 이 태그에 클래스를 붙일 수 없는 이유 */
   problem: string | null;
+  /** 클래스를 적은 자리 */
+  ranges(): { start: number; end: number }[];
   /** 앱이 붙인 클래스 가운데 drop이 참인 것을 빼고 add를 붙인다. condition은 printCondition 결과다 */
   change(add: Entry | null, drop: (name: string, condition: string | null) => boolean): TextEdit[];
 }
@@ -64,6 +69,7 @@ export class Changes {
   readonly files = new Map<string, FileChange>();
   /** 파일마다 새로 붙인 클래스 */
   readonly added = new Map<string, Set<string>>();
+  readonly tuned: Tuned = new Map();
 
   constructor(private readonly project: Project) {}
 
@@ -114,25 +120,20 @@ function edit(project: Project, selection: PlainSelection, style: StyleItem, sco
     refuse(component.closed);
     change(component.use.site, { name: named("this"), condition: null }, () => true);
   } else {
-    let condition: Condition | null = null;
-    if (scope === "variant") {
-      if (!component.variant) throw new Refusal("종류(variant) 구분이 없는 공용 버튼이라 모든 버튼을 함께 바꾸는 것만 할 수 있습니다.");
-      const current = component.use?.variant;
-      if (!current) throw new Refusal("이 버튼의 종류가 조건이나 변수로 정해져 어떤 종류인지 알 수 없습니다.");
-      condition = { expression: component.variant.expression, operator: "===", values: [current] };
-    } else {
-      const dangers = component.variant?.values.filter(isDanger) ?? [];
-      if (dangers.length > 0) condition = { expression: component.variant!.expression, operator: "!==", values: dangers };
-    }
+    const condition = scope === "variant" ? kindCondition(component) : wholeCondition(component);
     const own = condition && printCondition(condition);
     // 위험을 알리는 종류에 따로 입힌 것은 전부 바꾸기에도 남긴다
     const drop = (_name: string, other: string | null) =>
-      scope === "variant" ? other === own : !(other?.includes(" === ") && isDanger(/"(.*?)"/.exec(other)?.[1] ?? ""));
+      scope === "variant" ? other === own : !onDanger(other);
     for (const host of component.hosts) change(host, { name: named(scope === "variant" ? "kind" : "all"), condition }, drop);
     // 하나만 따로 바꿔 둔 것이 남으면 고른 범위가 다 바뀌지 않는다
     for (const { site } of usesOf(selection, scope)) change(site, null, (name) => parseStyleClass(name)?.reach === "this");
   }
 
+  return complete(project, selection, changes, edits);
+}
+
+function complete(project: Project, selection: PlainSelection, changes: Changes, edits: Map<SourceFile, TextEdit[]>): Changes {
   for (const [file, { after }] of applyEdits([...new Set([...edits.values()].flat())])) changes.set(file, after);
   selection.finish(changes);
   const next = project.withOverlay(new Map([...changes.files].map(([file, { after }]) => [file, after])));
@@ -145,18 +146,124 @@ function edit(project: Project, selection: PlainSelection, style: StyleItem, sco
   return changes;
 }
 
-export function planPlain(project: Project, selection: PlainSelection, style: StyleItem, scope: ApplyScope): EditResult["files"] {
-  return [...edit(project, selection, style, scope).files].map(([file, change]) => ({ file, ...change }));
+/** 위험을 알리는 종류에 따로 입힌 것 */
+const onDanger = (condition: string | null) => !!condition?.includes(" === ") && isDanger(/"(.*?)"/.exec(condition)?.[1] ?? "");
+
+function wholeCondition({ variant }: NonNullable<PlainSelection["component"]>): Condition | null {
+  const dangers = variant?.values.filter(isDanger) ?? [];
+  return dangers.length > 0 ? { expression: variant!.expression, operator: "!==", values: dangers } : null;
 }
 
-export function analyzePlain(project: Project, selection: PlainSelection, sample: StyleItem): Analysis {
+function kindCondition({ variant, use }: NonNullable<PlainSelection["component"]>): Condition {
+  if (!variant) throw new Refusal("종류(variant) 구분이 없는 공용 버튼이라 모든 버튼을 함께 바꾸는 것만 할 수 있습니다.");
+  if (!use?.variant) throw new Refusal("이 버튼의 종류가 조건이나 변수로 정해져 어떤 종류인지 알 수 없습니다.");
+  return { expression: variant.expression, operator: "===", values: [use.variant] };
+}
+
+/** 이미 입힌 모양은 두고 조절한 값만 바꾼다. 조절한 모양은 새 클래스로 적어 같은 스타일을 쓰는 다른 버튼을 지킨다 */
+function tune(project: Project, selection: PlainSelection, picked: PickedElement, tweaks: Tweaks, scope: ApplyScope): Changes {
+  const { component, fit } = selection;
+  for (const prop of propsOf(tweaks)) {
+    if (isPadding(prop) && isIcon(picked)) throw new Refusal(SQUARE);
+    if (fit && scope !== "instance" && (isPadding(prop) || prop === "fontSize")) throw new Refusal(SIZED);
+  }
+  const changes = new Changes(project);
+  const edits = new Map<SourceFile, TextEdit[]>();
+  const sources = [...project.all(), ...project.vueFiles()].map((file) => file.text);
+  const taken = new Set(sources.flatMap((text) => [...text.matchAll(/fr-tuned(\d+)/g)].map((m) => Number(m[1]))));
+  const renamed = new Map<string, string>();
+
+  /** 원래 클래스에 조절한 값을 얹은 새 클래스. 원래 것이 없으면 조절한 값만 담는다 */
+  const tunedFrom = (name: string | null, reach: StyleReach, site: Site): string => {
+    const key = name ?? `+${reach}`;
+    const known = renamed.get(key);
+    if (known) return known;
+    let number = 1;
+    while (taken.has(number)) number++;
+    taken.add(number);
+    const own = name ? parseStyleClass(name)! : null;
+    let title = "세부 조절";
+    let rules: CssRule[] = [];
+    if (own && !isTuned(own.id)) {
+      title = `${getStyle(own.id)!.name}, 세부 조절`;
+      rules = fullRules(own.id, own.fit);
+    } else if (own) {
+      const files = [site.file.path, ...project.names().filter((file) => /\.(css|scss|less|vue)$/.test(file))];
+      const block = files.map((file) => blockOf(project.text(file) ?? "", name!)).find(Boolean);
+      if (!block) throw new Refusal("전에 조절한 스타일을 파일에서 찾지 못해 이어서 조절할 수 없습니다.");
+      ({ title } = block);
+      rules = readRules(block.css);
+    }
+    const next = styleClass(`tuned${number}`, { reach: own?.reach ?? reach });
+    changes.tuned.set(next, { title, css: printRules(next, own?.reach ?? reach, retuneRules(rules, tweaks, picked.borderStyle ?? null)) });
+    renamed.set(key, next);
+    return next;
+  };
+
+  const touch = (site: Site, covers: (name: string, condition: string | null) => boolean, slot: { reach: StyleReach; condition: Condition | null } | null) => {
+    const own: { name: string; condition: string | null }[] = [];
+    site.change(null, (name, condition) => {
+      if (covers(name, condition)) own.push({ name, condition });
+      return false;
+    });
+    const wanted = slot?.condition ? printCondition(slot.condition) : null;
+    const present = own.some(({ name, condition }) => condition === wanted && parseStyleClass(name)!.reach === slot?.reach);
+    if (own.length === 0 && !slot) return;
+    refuse(site.problem);
+    const names = new Map(own.map(({ name }) => [name, tunedFrom(name, "all", site)]));
+    const swap = (text: string) => [...names].reduce((all, [from, to]) => all.replace(new RegExp(`(?<![\\w-])${from}(?![\\w-])`, "g"), to), text);
+    const list: TextEdit[] = [];
+    const added = [...names.values()];
+    if (slot && !present) {
+      const name = tunedFrom(null, slot.reach, site);
+      added.push(name);
+      list.push(...site.change({ name, condition: slot.condition }, () => false).map((item) => ({ ...item, text: swap(item.text) })));
+    }
+    for (const { start, end } of site.ranges()) {
+      if (list.some((item) => item.file === site.file && item.start < end && item.end > start)) continue;
+      const text = site.file.text.slice(start, end);
+      if (swap(text) !== text) list.push({ file: site.file, start, end, text: swap(text) });
+    }
+    edits.set(site.file, [...(edits.get(site.file) ?? []), ...list]);
+    changes.added.set(site.file.path, new Set([...(changes.added.get(site.file.path) ?? []), ...added]));
+  };
+
+  if (!component) {
+    if (scope === "variant") throw new Refusal("공용 컴포넌트를 쓰지 않은 버튼이라 종류 구분이 없습니다.");
+    for (const site of scope === "all" ? selection.twins : [selection.site]) touch(site, () => true, { reach: "all", condition: null });
+  } else if (scope === "instance") {
+    if (!component.use) throw new Refusal("이 버튼을 쓴 자리를 코드에서 찾지 못했습니다.");
+    refuse(component.closed);
+    touch(component.use.site, () => true, { reach: "this", condition: null });
+  } else {
+    const condition = scope === "variant" ? kindCondition(component) : wholeCondition(component);
+    const own = condition && printCondition(condition);
+    const covers = (_name: string, other: string | null) => (scope === "variant" ? other === own : !onDanger(other));
+    for (const host of component.hosts) touch(host, covers, { reach: scope === "variant" ? "kind" : "all", condition });
+    // 하나만 따로 입힌 것도 고른 범위에 들어간다
+    for (const { site } of usesOf(selection, scope)) touch(site, (name) => parseStyleClass(name)?.reach === "this", null);
+  }
+  return complete(project, selection, changes, edits);
+}
+
+const listed = (changes: Changes): EditResult["files"] => [...changes.files].map(([file, change]) => ({ file, ...change }));
+
+export const planPlainTweak = (project: Project, selection: PlainSelection, picked: PickedElement, tweaks: Tweaks, scope: ApplyScope): EditResult["files"] =>
+  listed(tune(project, selection, picked, tweaks, scope));
+
+export function planPlain(project: Project, selection: PlainSelection, style: StyleItem, scope: ApplyScope): EditResult["files"] {
+  return listed(edit(project, selection, style, scope));
+}
+
+export function analyzePlain(project: Project, selection: PlainSelection, picked: PickedElement, sample: StyleItem): Analysis {
   const { component, site, twins } = selection;
   const scopes = (["instance", "variant", "all"] as const).map((scope): ScopeOption => {
     const sites = component ? usesOf(selection, scope).map((use) => use.site) : scope === "all" ? twins : scope === "instance" ? [site] : [];
     const found = { scope, usageCount: sites.length, usages: sites.map((item) => item.location) };
     try {
       edit(project, selection, sample, scope);
-      return { ...found, available: true };
+      const locked = lockedProps((tweaks) => tune(project, selection, picked, tweaks, scope));
+      return { ...found, available: true, locked };
     } catch (error) {
       if (error instanceof Refusal) return { ...found, available: false, reason: error.message };
       throw error;

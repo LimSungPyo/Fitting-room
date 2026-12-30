@@ -7,6 +7,7 @@ import type {
   RunnerQuestion,
   SessionPhase,
   StyleItem,
+  Tweaks,
 } from "@fitting-room/contract";
 
 export type FileChange = EditResult["files"][number];
@@ -149,6 +150,9 @@ export interface FittingRoomApi {
   clearSelection(): Promise<void>;
   setHighlight(scope: ApplyScope | null): Promise<void>;
   applyStyle(input: { styleId: string; scope: ApplyScope }): Promise<void>;
+  /** 코드는 그대로 두고 화면에서만 보여 준다. null이면 걷어 낸다 */
+  previewTweaks(tweaks: Tweaks | null): Promise<void>;
+  adjustStyle(input: { tweaks: Tweaks; scope: ApplyScope }): Promise<void>;
   /** 이 PC에 설치된 에이전트 */
   findAgents(): Promise<AgentId[]>;
   setAgent(agent: AgentId): Promise<void>;
@@ -191,6 +195,8 @@ export const API_METHODS = [
   "clearSelection",
   "setHighlight",
   "applyStyle",
+  "previewTweaks",
+  "adjustStyle",
   "findAgents",
   "setAgent",
   "setAssistant",

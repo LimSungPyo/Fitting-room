@@ -24,6 +24,8 @@ test("키보드만으로 열고, 고르고, 적용하고, 되돌린다", async (
   await inspector.getByRole("radio", { name: /이 버튼만/ }).focus();
   await page.keyboard.press("ArrowDown");
   await expect(inspector.getByRole("radio", { name: /같은 종류 전부/ })).toBeChecked();
+  await page.keyboard.press("Tab");
+  await expect(inspector.getByRole("button", { name: /^세부 조절/ })).toBeFocused();
   // 조건 묶음은 Tab으로 하나씩만 거친다.
   await page.keyboard.press("Tab");
   await expect(inspector.getByRole("textbox", { name: "스타일 이름" })).toBeFocused();

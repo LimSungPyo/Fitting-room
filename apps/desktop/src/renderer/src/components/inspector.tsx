@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils";
 import { activeScope, useStore } from "@/store";
 import { Shortcut } from "./shortcut";
 import { AgentSwitch, AskNote, StyleSearch, useFound } from "./style-search";
+import { TweakPanel } from "./tweak-panel";
 import { Button } from "./ui/button";
 import { RadioGroup, RadioGroupItem } from "./ui/radio-group";
 
@@ -276,6 +277,7 @@ export function Inspector() {
           {selection.analysis && (
             <>
               <ScopePicker selection={selection} />
+              <TweakPanel key={selection.id} selection={selection} />
               <StyleList selection={selection} />
             </>
           )}

@@ -42,3 +42,34 @@ test("실제 picker가 코드 위치를 찾지 못하면 이유를 보여 주고
   await app.inspector.getByRole("button", { name: "화면 새로 고침" }).click();
   await expect.poll(() => app.inTarget("typeof window.__fittingRoomPicker").catch(() => "")).toBe("object");
 });
+
+test("세부 조절: 화살표로 이어서 옮긴 것은 한 번에 적고, 되돌리기 한 번으로 돌아간다", async ({ app }) => {
+  await app.launch({ FITTING_ROOM_FAKES: "runner,picker" });
+  await app.openProject(app.createProject("shop"));
+  const { page, inspector } = app;
+  await app.pick("둘러보기");
+  await inspector.getByRole("button", { name: /^세부 조절/ }).click();
+  const slider = inspector.getByRole("slider", { name: "좌우 여백" });
+  await expect(slider).toBeEnabled();
+  const before = Number(await slider.inputValue());
+  await app.screenshot("22-tweak-open");
+  await slider.focus();
+  for (let index = 0; index < 5; index += 1) await page.keyboard.press("ArrowRight");
+  await expect(inspector).toContainText("Button · secondaryCustom");
+  await expect(slider).toBeFocused();
+  await expect(slider).toHaveValue(String(before + 5));
+  const undo = page.getByRole("button", { name: "되돌리기" });
+  await undo.click();
+  await expect(inspector).toContainText("Button · secondary");
+  await expect(page.getByText("아직 바뀐 코드가 없습니다.")).toBeVisible();
+  await expect(undo).toBeDisabled();
+
+  // 테두리가 없으면 색을 고를 수 없고, 글자가 묻히면 알린다
+  await inspector.getByLabel("글자색").fill("#f5f5f5");
+  await inspector.getByLabel("바탕색", { exact: true }).fill("#ffffff");
+  await expect(inspector.getByText(/읽기 어려울 수 있습니다/)).toBeVisible();
+  await app.screenshot("23-tweak-contrast");
+  await inspector.getByLabel("글자색").fill("#111111");
+  await expect(inspector.getByText(/읽기 어려울 수 있습니다/)).toBeHidden();
+  expect(app.consoleErrors).toEqual([]);
+});

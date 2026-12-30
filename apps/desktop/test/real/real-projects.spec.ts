@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { expect, test } from "../e2e/app";
 import type { TestApp } from "../e2e/app";
 import { createMonorepo } from "./shop";
+import { dragTweak, styleOf } from "./tweak";
 
 const MOD = process.platform === "darwin" ? "meta" : "control";
 const SLOW = { timeout: 90_000 };
@@ -52,6 +53,13 @@ test("Next: 원본을 바로 고쳐 화면에 반영하고, 닫으면 서버를 
   await inspector.getByRole("button", { name: "화면에 표시" }).click();
   await expect(inspector.getByText("이 화면에 2곳 표시")).toBeVisible();
   await app.screenshot("19-next-highlight");
+
+  // 세부 조절은 Tailwind 클래스를 고친다
+  const button = () => readFileSync(join(shop.next, "src/ui/button.tsx"), "utf8");
+  await dragTweak(app, { label: "좌우 여백", text: "결제하기", prop: "paddingLeft", readCode: button });
+  await app.screenshot("33-next-tweak");
+  await page.getByRole("button", { name: "되돌리기" }).click();
+  await expect.poll(styleOf(app, "결제하기", "paddingLeft"), SLOW).toBe("20px");
 
   // 라이브러리(next/link)가 그린 링크를 키보드로 고른다
   await app.press("target", "c", [MOD, "shift"]);

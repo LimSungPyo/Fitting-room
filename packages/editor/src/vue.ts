@@ -136,6 +136,8 @@ class VueProject {
           : boundAttribute(node, "class") && !expressionOf(boundAttribute(node, "class"))
             ? ":class에 값이 없어 안전하게 바꿀 수 없습니다."
             : null,
+      ranges: () =>
+        [staticAttribute(node, "class")?.loc, boundAttribute(node, "class")?.exp?.loc].flatMap((loc) => (loc ? [{ start: loc.start.offset, end: loc.end.offset }] : [])),
       change: (add, drop) => changeClass(file, node, add, drop),
     };
   }
@@ -191,12 +193,12 @@ function finish(changes: Changes): void {
       (style) => staticAttribute(style, "scoped") && !staticAttribute(style, "src") && !/^(sass|styl|stylus)$/.test(staticAttribute(style, "lang")?.value?.content ?? ""),
     );
     if (!block) {
-      const css = updateStylesheet("", needed, isUsed);
+      const css = updateStylesheet("", needed, isUsed, changes.tuned);
       if (css) changes.set(file, `${text}${text.endsWith("\n") ? "" : eol}${eol}<style scoped>${eol}${css.replaceAll(/\r?\n/g, eol)}</style>${eol}`);
       continue;
     }
     const { start, end } = contentRange(block);
-    const content = updateStylesheet(text.slice(start, end), needed, isUsed);
+    const content = updateStylesheet(text.slice(start, end), needed, isUsed, changes.tuned);
     // 앱이 만든 스타일만 있던 자리라면 태그까지 치운다
     if (!content.trim() && text.slice(start, end).trim()) {
       const lead = text.slice(0, block.loc.start.offset);

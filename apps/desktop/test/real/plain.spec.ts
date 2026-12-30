@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "../e2e/app";
 import { createPlainShop } from "./shop";
+import { dragTweak, styleOf } from "./tweak";
 
 const SLOW = { timeout: 90_000 };
 
@@ -33,6 +34,13 @@ test("Tailwind 없는 React: 일반 CSS로 고치고, 되돌리면 만든 파일
   await app.applyStyle("네온");
   await expect.poll(color("저장"), SLOW).toBe(NEON);
   expect(await color("복사")()).toBe(MONO);
+
+  await app.pick("복사");
+  await inspector.getByRole("radio", { name: /모든 버튼/ }).click();
+  const code = () => readFileSync(join(dir, "src/button.jsx"), "utf8") + readFileSync(join(dir, "src/button.module.css"), "utf8");
+  const padding = await dragTweak(app, { label: "좌우 여백", text: "복사", prop: "paddingLeft", readCode: code });
+  await expect.poll(styleOf(app, "저장", "paddingLeft")).toBe(padding);
+  expect(await styleOf(app, "삭제", "paddingLeft")()).toBe("16px");
 
   await page.getByRole("button", { name: "프로젝트 닫기" }).click();
   await page.getByRole("button", { name: "되돌리고 닫기" }).click();

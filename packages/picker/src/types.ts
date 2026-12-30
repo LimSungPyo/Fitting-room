@@ -1,4 +1,4 @@
-import type { PickedElement, Session, SourceLocation } from "@fitting-room/contract";
+import type { PickedElement, Session, Shape, SourceLocation, Tweaks } from "@fitting-room/contract";
 
 export type PathMapping = Session["pathMappings"][number];
 
@@ -25,14 +25,35 @@ export interface ElementFeatures {
   centered: boolean;
 }
 
+/** 화면이 다시 그려져도 같은 요소를 찾는 단서 */
+export interface Spot {
+  /** body부터 몇 번째 자식인지 */
+  path: number[];
+  tag: string;
+  text: string;
+}
+
+/** 고른 요소가 지금 화면에서 어떤 모양인지 */
+export type Measured = Required<Pick<PickedElement, "shape" | "backdrop" | "look">> & { borderStyle: string | null };
+
+export interface RawMeasure {
+  shape: Shape;
+  backdrop: string;
+  borderStyle: string | null;
+  height: number;
+  radius: number;
+  rgb: [number, number, number];
+}
+
 export interface RawPick {
+  spot: Spot;
   tag: string;
   text: string;
   className: string;
   rect: PickedElement["rect"];
   hops: { name: string; stack: string }[];
   features: ElementFeatures;
-  look: { fontWeight: number; rgb: [number, number, number] };
+  measure: RawMeasure;
 }
 
 export type PollResult =
@@ -83,4 +104,8 @@ export interface Picker {
   highlight(locations: SourceLocation[]): Promise<number>;
   clearHighlight(): Promise<void>;
   identify(point: Point): Promise<PickedElement | null>;
+  /** 마지막으로 고른 요소에 코드를 고치지 않고 값을 입혀 본다. null이면 걷어 낸다. 요소가 없으면 false */
+  preview(tweaks: Tweaks | null): Promise<boolean>;
+  /** 마지막으로 고른 요소를 다시 잰다. 미리보기는 빼고 잰다. 요소가 없으면 null */
+  measure(): Promise<Measured | null>;
 }

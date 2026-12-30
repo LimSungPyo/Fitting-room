@@ -159,6 +159,8 @@ function run(): void {
     clearSelection: () => controller.clearSelection(),
     setHighlight: (scope) => controller.setHighlight(scope),
     applyStyle: ({ styleId, scope }) => controller.apply(styleId, scope),
+    previewTweaks: (tweaks) => controller.previewTweaks(tweaks),
+    adjustStyle: ({ tweaks, scope }) => controller.adjust(tweaks, scope),
     findAgents: () => services.assistant.installed(),
     setAgent: async (agent) => controller.setAgent(agent),
     setAssistant: async (input) => controller.setAssistant(input),

@@ -1,3 +1,7 @@
+import type { Shape, TweakProp, Tweaks } from "./tweaks";
+
+export * from "./tweaks";
+
 /** 패키지 사이의 공용 타입. 런타임 코드를 두지 않는다. */
 
 /** 파일 경로는 모두 세션의 projectDir 기준 상대 경로다. 줄·칸은 1부터 센다. */
@@ -73,6 +77,12 @@ export interface PickedElement {
   rect: { x: number; y: number; width: number; height: number };
   /** 지금 화면에 보이는 모양. "더 둥글게"처럼 견줄 때 쓴다 */
   look?: Pick<StyleTraits, "radius" | "height" | "fontWeight" | "lightness">;
+  /** 직접 조절할 때의 출발값 */
+  shape?: Shape;
+  /** 바탕이 비칠 때 뒤에 보이는 색 */
+  backdrop?: string;
+  /** 지금 테두리 모양. 테두리가 없으면 null */
+  borderStyle?: string | null;
   kind: ComponentKind;
   /** 0~1. 규칙이 얼마나 확실한지 */
   confidence: number;
@@ -127,6 +137,8 @@ export interface ScopeOption {
   reason?: string;
   usageCount: number;
   usages: SourceLocation[];
+  /** 이 범위에서 조절할 수 없는 값과 그 이유 */
+  locked?: Partial<Record<TweakProp, string>>;
 }
 
 export interface Analysis {
@@ -150,6 +162,8 @@ export interface Editor {
     styleId: string,
     scope: ApplyScope,
   ): Promise<EditResult>;
+  /** 모양은 두고 조절한 값만 바꾼다 */
+  adjust(projectDir: string, picked: PickedElement, tweaks: Tweaks, scope: ApplyScope): Promise<EditResult>;
   /** 앱이 바꾼 줄만 되돌린다. 사용자가 같은 줄을 고쳤으면 아무것도 쓰지 않고 거절한다 */
   undo(projectDir: string): Promise<EditResult | null>;
   redo(projectDir: string): Promise<EditResult | null>;

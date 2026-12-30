@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import type { ApplyScope, PickedElement, RunnerEvent, RunnerQuestion, Session } from "@fitting-room/contract";
+import { FULL_RADIUS } from "@fitting-room/contract";
+import type { ApplyScope, PickedElement, RunnerEvent, RunnerQuestion, Session, Shape, TweakProp, Tweaks } from "@fitting-room/contract";
 import type {
   AppEvent,
   AppState,
@@ -25,6 +26,9 @@ import type { SettingsStore } from "./settings-store";
 const MAX_LOG_LINES = 5000;
 const LOG_FLUSH_MS = 50;
 const SHUTDOWN_LIMIT_MS = 60_000;
+/** 고친 코드가 화면에 나타나기를 기다리는 시간. Docker에서 파일을 훑어보는 방식이면 몇 초 걸린다 */
+const SETTLE_MS = 10_000;
+const SETTLE_EVERY_MS = 200;
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 /** 대상 화면을 다루는 데 필요한 만큼만 뽑은 모양. 테스트에서는 Electron 없이 바꿔 끼운다. */
@@ -66,6 +70,16 @@ function locatedChain(picked: PickedElement): PickedElement | null {
   return unknown < 0 ? picked : { ...picked, chain: picked.chain.slice(0, unknown) };
 }
 
+/** 조절한 값이 모두 화면에 나타났는지. 화면 배율에 따라 1px까지 다르게 재질 수 있다 */
+function isShown(shape: Shape, tweaks: Tweaks, slack = 0): boolean {
+  return (Object.keys(tweaks) as TweakProp[]).every((prop) => {
+    const [seen, wanted] = [shape[prop], tweaks[prop]!];
+    // 버튼 높이의 절반을 넘는 둥글기는 모두 똑같이 보인다
+    if (prop === "radius") return seen === wanted || seen === FULL_RADIUS;
+    return seen === wanted || (typeof seen === "number" && Math.abs(seen - Number(wanted)) <= slack);
+  });
+}
+
 const EMPTY_SESSION_STATE = {
   target: { loading: false, error: null },
   selecting: false,
@@ -101,6 +115,9 @@ export class SessionController {
   #redoDepth = 0;
   #pickToken = 0;
   #analysisToken = 0;
+  #settleToken = 0;
+  /** 코드에는 적었지만 화면에 아직 나타나지 않은 값 */
+  #unsettled: Tweaks = {};
   #highlightToken = 0;
 
   #logs: LogLine[] = [];
@@ -497,6 +514,87 @@ export class SessionController {
     );
   }
 
+  // ── 세부 조절 ───────────────────────────────────────
+  async previewTweaks(tweaks: Tweaks | null): Promise<void> {
+    const worn = { ...this.#unsettled, ...tweaks };
+    await this.#picker?.preview(Object.keys(worn).length > 0 ? worn : null).catch(() => undefined);
+  }
+
+  /** 코드에 적은 값이 화면에 나타나기를 더는 기다리지 않는다. */
+  #dropTweaks(): void {
+    this.#settleToken += 1;
+    this.#unsettled = {};
+    void this.previewTweaks(null);
+  }
+
+  async adjust(tweaks: Tweaks, scope: ApplyScope): Promise<void> {
+    // 키보드로 이어서 조절하면 앞의 것이 끝나기 전에 온다. 버리면 화면과 코드가 어긋난다.
+    while (this.#editing) await this.#editing;
+    const { selection } = this.#state;
+    const option = selection?.analysis?.scopes.find((item) => item.scope === scope);
+    const picked = selection && locatedChain(selection.picked);
+    if (!picked || !option) return;
+    const locked = (Object.keys(tweaks) as TweakProp[]).map((prop) => option.locked?.[prop]).find(Boolean);
+    if (!option.available || locked) {
+      this.notify("error", locked ?? option.reason ?? "조절할 수 없는 요소입니다.");
+      return this.previewTweaks(null);
+    }
+    let changed = false;
+    await this.#edit("apply", async (session) => {
+      const { files } = await this.#services.editor.adjust(session.projectDir, picked, tweaks, scope);
+      changed = files.length > 0;
+      if (!changed) return files;
+      this.#undoDepth += 1;
+      this.#redoDepth = 0;
+      // 모든 버튼을 바꿔도 위험을 알리는 버튼은 빠지므로, 고른 버튼에는 나타나지 않을 수 있다.
+      const { usage } = selection.analysis!;
+      const included = !usage || option.usages.some((at) => at.file === usage.file && at.line === usage.line && at.column === usage.column);
+      if (included) {
+        this.#unsettled = { ...this.#unsettled, ...tweaks };
+        const now = this.#state.selection;
+        if (now?.picked.shape) this.#set({ selection: { ...now, picked: { ...now.picked, shape: { ...now.picked.shape, ...tweaks } } } });
+      }
+      this.#set({ applied: null });
+      this.notify("info", `세부 조절을 적용했습니다. 파일 ${files.length}개`);
+      return files;
+    });
+    await this.previewTweaks(null);
+    if (changed) void this.#settle();
+  }
+
+  /**
+   * 고친 코드가 화면에 나타날 때까지 고른 요소를 다시 잰다.
+   * 조절한 값은 나타날 때까지 미리보기로 덮어 두어, 잠깐 옛 모양으로 돌아가 보이지 않게 한다.
+   */
+  async #settle(): Promise<void> {
+    const token = (this.#settleToken += 1);
+    const picker = this.#picker;
+    const until = Date.now() + SETTLE_MS;
+    while (picker) {
+      const measured = await picker.measure().catch(() => null);
+      if (token !== this.#settleToken) return;
+      const waiting = Object.keys(this.#unsettled).length > 0;
+      const late = Date.now() > until;
+      const arrived = measured !== null && isShown(measured.shape, this.#unsettled);
+      let kept = this.#unsettled;
+      if (waiting && (arrived || late)) {
+        const close = measured !== null && isShown(measured.shape, kept, 1);
+        if (!close) kept = {};
+        this.#unsettled = {};
+        void this.previewTweaks(null);
+        if (measured && !close) this.notify("info", "코드에는 적었지만 화면에는 아직 그대로입니다. 다른 스타일이 덮어쓰고 있을 수 있습니다.");
+      }
+      const { selection } = this.#state;
+      if (selection && (measured || late)) {
+        const next = measured ? { ...measured, shape: { ...measured.shape, ...kept } } : { shape: undefined };
+        const picked = { ...selection.picked, ...next } as PickedElement;
+        if (JSON.stringify(picked) !== JSON.stringify(selection.picked)) this.#set({ selection: { ...selection, picked } });
+      }
+      if (late || (waiting && arrived)) return;
+      await new Promise((resolve) => setTimeout(resolve, SETTLE_EVERY_MS));
+    }
+  }
+
   /** 선택 모드에서 Enter를 누르면 마우스 대신 포커스된 요소를 고른다. */
   async pickFocused(): Promise<void> {
     const picker = this.#picker;
@@ -519,6 +617,7 @@ export class SessionController {
 
   async clearSelection(): Promise<void> {
     void this.setHighlight(null);
+    this.#dropTweaks();
     this.#analysisToken += 1;
     this.#set({ selection: null, applied: null });
   }
@@ -540,6 +639,7 @@ export class SessionController {
   }
 
   async #select(picked: PickedElement): Promise<void> {
+    this.#dropTweaks();
     this.#set({ selection: { id: this.#nextId++, picked, analysis: null, error: null }, applied: null });
     this.#target.focusApp();
     await this.#analyze();
@@ -558,7 +658,8 @@ export class SessionController {
     }
     try {
       const analysis = await this.#services.editor.analyze(session.projectDir, known);
-      if (token === this.#analysisToken) this.#set({ selection: { id, picked, analysis, error: null } });
+      // 분석하는 동안 화면에서 다시 잰 모양을 옛것으로 덮지 않는다.
+      if (token === this.#analysisToken) this.#set({ selection: { id, picked: this.#state.selection!.picked, analysis, error: null } });
     } catch (error) {
       if (token !== this.#analysisToken) return;
       this.#set({ selection: { id, picked, analysis: null, error: `코드를 분석하지 못했습니다. ${messageOf(error)}` } });
@@ -576,6 +677,7 @@ export class SessionController {
       this.notify("error", option.reason ?? "적용할 수 없는 스타일입니다.");
       return;
     }
+    this.#dropTweaks();
     await this.#edit("apply", async (session) => {
       const { editor } = this.#services;
       const result = await editor.apply(session.projectDir, picked, styleId, scope);
@@ -585,6 +687,7 @@ export class SessionController {
       this.notify("info", `‘${style.name}’ 스타일을 적용했습니다. 파일 ${result.files.length}개`);
       return result.files;
     });
+    void this.#settle();
   }
 
   setAgent(agent: AgentId): void {
@@ -613,6 +716,7 @@ export class SessionController {
 
   async undo(): Promise<void> {
     if (!this.#state.canUndo) return;
+    this.#dropTweaks();
     await this.#edit("undo", async (session) => {
       const result = await this.#services.editor.undo(session.projectDir);
       this.#undoDepth = result ? this.#undoDepth - 1 : 0;
@@ -621,10 +725,12 @@ export class SessionController {
       this.notify("info", result ? "되돌렸습니다." : "되돌릴 변경이 없습니다.");
       return result?.files ?? [];
     });
+    void this.#settle();
   }
 
   async redo(): Promise<void> {
     if (!this.#state.canRedo) return;
+    this.#dropTweaks();
     await this.#edit("redo", async (session) => {
       const result = await this.#services.editor.redo(session.projectDir);
       this.#redoDepth = result ? this.#redoDepth - 1 : 0;
@@ -633,6 +739,7 @@ export class SessionController {
       this.notify("info", result ? "다시 적용했습니다." : "다시 적용할 변경이 없습니다.");
       return result?.files ?? [];
     });
+    void this.#settle();
   }
 
   async #edit(
