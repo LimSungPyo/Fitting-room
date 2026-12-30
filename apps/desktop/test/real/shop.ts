@@ -1,6 +1,8 @@
+import { execFile } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { basename, dirname, join } from "node:path";
+import { promisify } from "node:util";
 
 const SAMPLE = join(import.meta.dirname, "../../../../examples/sample-shop");
 
@@ -66,5 +68,6 @@ export function App() {
 }
 `,
   });
+  await promisify(execFile)("npm", ["install", "--no-audit", "--no-fund"], { cwd: dir });
   return { dir, next, vite, ports };
 }

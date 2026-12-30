@@ -40,20 +40,14 @@ test("프론트엔드가 여러 개면 고르게 하고, 다음에는 고른 것
   await expect(page.getByText("실행 중", { exact: true })).toBeVisible();
 });
 
-test("패키지가 없으면 설치할지 묻고, 취소하면 시작 화면으로 돌아온다", async ({ app }) => {
+test("패키지가 없으면 설치할 명령을 알려 준다", async ({ app }) => {
   await app.launch();
   const { page } = app;
-  await app.stubFolderDialog(app.createProject("not-installed"));
+  const dir = app.createProject("not-installed");
+  await app.stubFolderDialog(dir);
   await page.getByRole("button", { name: /^폴더 열기/ }).click();
-  const question = page.getByRole("region", { name: "패키지를 설치할까요?" });
-  await expect(question).toContainText("npm install");
-  await app.screenshot("23-install");
-  await page.getByRole("button", { name: "취소" }).click();
-  await expect(page.getByRole("heading", { name: "프로젝트 열기" })).toBeVisible();
-  expect(app.events.at(-1)).toBe("open:aborted");
-  await page.getByRole("button", { name: /^폴더 열기/ }).click();
-  await question.getByRole("button", { name: "설치하고 열기" }).click();
-  await expect(page.getByText("실행 중", { exact: true })).toBeVisible();
+  await expect(page.getByRole("alert")).toContainText(`${dir}에서 npm install을 실행한`);
+  await expect(page.getByRole("button", { name: "다시 시도" })).toBeFocused();
 });
 
 test("고를 수 없는 범위는 이유를 보여 주고, 버튼이 아니면 적용을 막는다", async ({ app }) => {

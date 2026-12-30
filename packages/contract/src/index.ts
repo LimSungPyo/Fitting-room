@@ -10,7 +10,6 @@ export interface SourceLocation {
 // ── runner ──────────────────────────────────────────
 export type SessionPhase =
   | "checking"
-  | "installing"
   | "starting"
   | "ready"
   | "stopping"
@@ -45,13 +44,11 @@ export interface FrontendOption {
   framework: string;
 }
 
-export type RunnerQuestion =
-  | { type: "frontend"; options: FrontendOption[] }
-  | { type: "install"; command: string; dir: string };
+export type RunnerQuestion = { type: "frontend"; options: FrontendOption[] };
 
 export interface OpenOptions {
   onEvent(event: RunnerEvent): void;
-  /** frontend에는 고른 dir, install에는 "install"로 답한다. null이면 그만둔다 */
+  /** 고른 dir로 답한다. null이면 그만둔다 */
   ask(question: RunnerQuestion): Promise<string | null>;
   /** 중단되면 하던 일을 멈추고, 띄운 것을 모두 끈 뒤 AbortError로 거절한다 */
   signal?: AbortSignal;

@@ -9,7 +9,7 @@ import { OpenQuestion } from "./open-question";
 import { Shortcut } from "./shortcut";
 import { Button } from "./ui/button";
 
-const STEPS: SessionPhase[] = ["checking", "installing", "starting"];
+const STEPS: SessionPhase[] = ["checking", "starting"];
 type StepStatus = "done" | "active" | "failed" | "waiting";
 
 const STEP_ICON = {
