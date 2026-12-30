@@ -1,0 +1,1 @@
+{ "name": "@fitting-room/editor", "version": "0.0.0", "private": true, "type": "module", "exports": { ".": "./src/index.ts" }, "scripts": { "typecheck": "tsc -p .", "test": "vitest run --passWithNoTests" }, "dependencies": { "@fitting-room/contract": "workspace:*", "@fitting-room/catalog": "workspace:*" } }
