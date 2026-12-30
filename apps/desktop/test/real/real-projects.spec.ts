@@ -7,14 +7,13 @@ import { createMonorepo } from "./shop";
 const MOD = process.platform === "darwin" ? "meta" : "control";
 const SLOW = { timeout: 90_000 };
 
-/** 가짜 없이 폴더를 열어 설치하고, 고른 화면이 뜰 때까지 간다 */
+/** 가짜 없이 폴더를 열고, 고른 화면이 뜰 때까지 간다 */
 async function openReal(app: TestApp, dir: string, path: string): Promise<void> {
   await app.launch({ FITTING_ROOM_FAKES: "" });
   const { page } = app;
   await app.stubFolderDialog(dir);
   await page.getByRole("button", { name: /^폴더 열기/ }).click();
   await page.getByRole("region", { name: "어느 화면을 열까요?" }).getByRole("button", { name: new RegExp(path) }).click();
-  await page.getByRole("button", { name: "설치하고 열기" }).click();
   await expect(page.getByText("실행 중", { exact: true })).toBeVisible(SLOW);
 }
 

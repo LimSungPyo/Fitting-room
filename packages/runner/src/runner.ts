@@ -28,7 +28,7 @@ interface Active {
   abort: AbortController;
   emit(event: RunnerEvent): void;
   opening: Promise<unknown>;
-  /** 앱이 띄운 프로세스. 설치 명령이거나 개발 서버다 */
+  /** 앱이 띄운 개발 서버 */
   server: ServerRecord["server"] | null;
   ready: boolean;
   closing: Promise<void> | null;
@@ -119,7 +119,7 @@ export function createRunner(options: RunnerOptions = {}): FittingRunner {
     };
     log("stdout", `${frontend.framework} 프로젝트: ${projectDir}`);
 
-    const env = await projectEnv(projectDir);
+    const env = await projectEnv(projectDir, (message) => log("stderr", message));
     signal.throwIfAborted();
     const running = await findRunning(projectDir, env, signal);
     if (running) {
@@ -129,18 +129,9 @@ export function createRunner(options: RunnerOptions = {}): FittingRunner {
       return { id: session.id, projectDir, ...running, attached: true, notice: "이미 떠 있던 개발 서버에 연결했습니다. 닫아도 서버는 그대로 둡니다." };
     }
 
-    phase(session, "installing", "필요한 패키지가 있는지 확인합니다");
     const manager = await findPackageManager(projectDir);
     if (!(await isInstalled(projectDir, frontend.packageName))) {
-      const command = `${manager.name} install`;
-      await question({ type: "install", command, dir: manager.dir });
-      phase(session, "installing", "패키지를 설치하고 있습니다");
-      log("stdout", `$ ${command}`);
-      const code = await run(session, manager.name, ["install"], manager.dir, env, log);
-      if (code !== 0) throw new RunnerError("패키지를 설치하지 못했습니다. 로그를 확인해 주세요.", tail.join("\n"));
-      if (!(await isInstalled(projectDir, frontend.packageName))) {
-        throw new RunnerError(`설치했지만 ${frontend.packageName} 패키지를 찾지 못했습니다. ${projectDir}에서 직접 설치한 뒤 다시 열어 주세요.`);
-      }
+      throw new RunnerError(`패키지가 설치되어 있지 않습니다. ${manager.dir}에서 ${manager.name} install을 실행한 뒤 다시 시도해 주세요.`);
     }
 
     phase(session, "starting", "개발 서버가 화면을 띄우기를 기다립니다");
@@ -213,15 +204,6 @@ export function createRunner(options: RunnerOptions = {}): FittingRunner {
     session.server = server;
     await saveRecord(dataDir, { id: session.id, projectDir: cwd, owner, server });
     return running;
-  }
-
-  async function run(...args: Parameters<typeof launchProcess>): Promise<number | null> {
-    const [session] = args;
-    const running = await launchProcess(...args);
-    const code = await untilAborted(running.exited, session.abort.signal);
-    session.server = null;
-    await removeRecord(dataDir, session.id);
-    return code;
   }
 
   /** 여러 번 불러도 한 번만 끈다. 실패하면 다음 호출에서 다시 시도한다 */

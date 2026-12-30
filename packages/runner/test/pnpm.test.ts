@@ -4,7 +4,7 @@ import { expect, it } from "vitest";
 import { createRunner } from "../src/index";
 import { frontend, freePort, recorder, temporaryDir, write } from "./helpers";
 
-it("pnpm 프로젝트를 띄우고, 묻지 않은 설치를 하지 않는다", async () => {
+it("pnpm 프로젝트를 띄우고, 설치를 하지 않는다", async () => {
   const dir = temporaryDir();
   const port = await freePort();
   write(dir, { ...frontend(port), "pnpm-lock.yaml": "lockfileVersion: '9.0'\n" });

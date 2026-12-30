@@ -71,17 +71,8 @@ export function createFakeRunner(): FittingRunner {
         onEvent(log("package.json 없음", "stderr"));
         throw new Error("이 폴더에서 React 프론트엔드를 찾지 못했습니다.");
       }
-      await step("installing", "필요한 패키지가 있는지 확인합니다");
       if (basename(dir).startsWith("not-installed")) {
-        const answer = await ask({ type: "install", command: "npm install", dir });
-        if (answer === null) {
-          record("open:aborted");
-          throw new DOMException("취소했습니다.", "AbortError");
-        }
-        await step("installing", "패키지를 설치하고 있습니다", [
-          log("$ npm install"),
-          log("npm warn deprecated inflight@1.0.6", "stderr"),
-        ]);
+        throw new Error(`패키지가 설치되어 있지 않습니다. ${dir}에서 npm install을 실행한 뒤 다시 시도해 주세요.`);
       }
       const server = createServer((request, response) => {
         response.writeHead(request.url === "/" ? 200 : 404, { "content-type": "text/html; charset=utf-8" });

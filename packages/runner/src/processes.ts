@@ -34,13 +34,17 @@ export function query(
 // 앱 자신을 띄운 도구가 남긴 설정이다. 넘기면 프로젝트가 평소와 다른 포트나 모드로 뜬다
 const APP_ONLY = /^(PORT|HOST|NODE_ENV|INIT_CWD|FORCE_COLOR|npm_.*|ELECTRON_.*|FITTING_ROOM_.*)$/;
 
+// 플러그인이 많은 셸은 켜지는 데 1초가 넘고, 컴퓨터가 바쁘면 몇 배로 늘어난다
+const SHELL_TIMEOUT_MS = 30_000;
+
 /** Finder에서 연 앱의 PATH에는 nvm 등으로 설치한 node가 없으므로, 사용자의 셸이 쓰는 PATH를 가져온다 */
-export async function projectEnv(cwd: string, base: NodeJS.ProcessEnv = process.env): Promise<NodeJS.ProcessEnv> {
+export async function projectEnv(cwd: string, warn: (message: string) => void, base: NodeJS.ProcessEnv = process.env): Promise<NodeJS.ProcessEnv> {
   const env = Object.fromEntries(Object.entries(base).filter(([key]) => !APP_ONLY.test(key)));
   if (!isWindows && base.SHELL) {
-    const output = await query(base.SHELL, ["-ilc", 'printf "\\n<fr>%s</fr>" "$PATH"'], { cwd, env });
+    const output = await query(base.SHELL, ["-ilc", 'printf "\\n<fr>%s</fr>" "$PATH"'], { cwd, env, timeoutMs: SHELL_TIMEOUT_MS });
     const path = /<fr>(.+)<\/fr>/.exec(output)?.[1];
     if (path) env.PATH = path;
+    else warn(`${base.SHELL}에서 PATH를 가져오지 못했습니다. node나 패키지 매니저를 찾지 못할 수 있습니다.`);
   }
   return { ...env, PWD: cwd, NO_COLOR: "1", BROWSER: "none", npm_config_verify_deps_before_run: "false", pnpm_config_verify_deps_before_run: "false" };
 }

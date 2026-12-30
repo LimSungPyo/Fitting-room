@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { _electron, test as base, expect } from "@playwright/test";
 import type { ElectronApplication, Page } from "@playwright/test";
@@ -8,6 +8,9 @@ import type { ElectronApplication, Page } from "@playwright/test";
 const APP_DIR = join(import.meta.dirname, "../..");
 // 실제 runner는 운영체제가 주는 빈 포트를 쓰므로 번호를 가리지 않는다.
 const TARGET_URL = /^http:\/\/localhost:\d+\/$/;
+/** 지정하면 포장한 앱을 시험한다. Finder에서 켠 것처럼 터미널의 PATH를 주지 않는다. */
+const PACKAGED_APP = process.env["FITTING_ROOM_APP"];
+const FINDER_ENV = { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: homedir(), SHELL: userInfo().shell ?? "/bin/zsh", TMPDIR: tmpdir() };
 /** 지정하면 주요 상태의 화면을 여기에 남긴다. 저장소에는 넣지 않는다. */
 const SCREENS_DIR = process.env["FITTING_ROOM_SCREENS"];
 
@@ -23,9 +26,10 @@ export class TestApp {
     this.electron = await _electron.launch({
       // 기본값은 밝은 테마로 고정하는 것이라, 앱이 시스템 테마를 따르는지 볼 수 없다.
       colorScheme: null,
-      args: [APP_DIR, `--user-data-dir=${join(this.root, "user-data")}`],
+      ...(PACKAGED_APP ? { executablePath: PACKAGED_APP } : {}),
+      args: [...(PACKAGED_APP ? [] : [APP_DIR]), `--user-data-dir=${join(this.root, "user-data")}`],
       env: {
-        ...(process.env as Record<string, string>),
+        ...(PACKAGED_APP ? FINDER_ENV : (process.env as Record<string, string>)),
         FITTING_ROOM_FAKES: "runner,picker,editor",
         // 어떤 시험도 사용자의 ~/.fitting-room을 쓰지 않게 한다.
         FITTING_ROOM_DATA_DIR: join(this.root, "data"),

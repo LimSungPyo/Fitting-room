@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRunner, type FittingRunner } from "../src/index";
@@ -49,7 +49,7 @@ describe("열기", () => {
     await runner.close(session.id);
     expect(running.some(isRunning)).toBe(false);
     expect(records()).toEqual([]);
-    expect(phases()).toEqual(["checking", "installing", "starting", "ready", "stopping", "stopped"]);
+    expect(phases()).toEqual(["checking", "starting", "ready", "stopping", "stopped"]);
     await runner.close(session.id);
   });
 
@@ -106,27 +106,10 @@ describe("열기", () => {
   });
 });
 
-describe("패키지 설치", () => {
-  beforeEach(() => {
-    // 인터넷 없이도 되도록 폴더에 있는 가짜 next를 설치하게 한다
-    write(dir, { ...frontend(port, { dependencies: { next: "file:./next", react: "file:./react" } }), "next/package.json": { name: "next", version: "1.0.0", type: "module" }, "react/package.json": { name: "react", version: "1.0.0" } });
-    write(dir, { "package-lock.json": '{"lockfileVersion":3,"packages":{}}' });
-  });
-  const uninstall = async () => (await import("node:fs/promises")).rm(path.join(dir, "node_modules"), { recursive: true });
-
-  it("먼저 묻고, 좋다고 하면 설치한 뒤 띄운다", async () => {
-    await uninstall();
-    const { options, questions } = recorder(() => "install");
-    const session = await runner.open(dir, options);
-    expect(questions).toEqual([{ type: "install", command: "npm install", dir }]);
-    expect(session.url).toBe(`http://localhost:${port}/`);
-  });
-
-  it("그만두면 아무것도 설치하지 않는다", async () => {
-    await uninstall();
-    await expect(runner.open(dir, recorder(() => null).options)).rejects.toMatchObject({ name: "AbortError" });
-    expect(existsSync(path.join(dir, "node_modules"))).toBe(false);
-  });
+it("패키지가 없으면 설치하지 않고 어디서 무엇을 실행할지 알린다", async () => {
+  rmSync(path.join(dir, "node_modules"), { recursive: true });
+  await expect(runner.open(dir, recorder().options)).rejects.toThrow(`${dir}에서 npm install을 실행한`);
+  expect(existsSync(path.join(dir, "node_modules"))).toBe(false);
 });
 
 describe("취소와 정리", () => {

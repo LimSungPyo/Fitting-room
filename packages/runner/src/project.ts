@@ -97,7 +97,7 @@ async function foldersUp(dir: string): Promise<string[]> {
   }
 }
 
-/** 가장 가까운 lock 파일로 정한다. dir은 설치 명령을 실행할 폴더다 */
+/** 가장 가까운 lock 파일로 정한다. dir은 패키지를 설치하는 폴더다 */
 export async function findPackageManager(projectDir: string): Promise<{ name: PackageManager; dir: string }> {
   const folders = await foldersUp(projectDir);
   for (const dir of folders) {

@@ -136,11 +136,11 @@ describe("열기와 닫기", () => {
 
   it("실패하면 멈춘 단계와 이유를 남기고 다시 시도할 수 있다", async () => {
     context.runner.open.mockImplementationOnce(async (_dir, { onEvent }) => {
-      onEvent({ type: "phase", phase: "installing" });
-      throw new Error("설치 실패");
+      onEvent({ type: "phase", phase: "starting" });
+      throw new Error("시작 실패");
     });
     await context.controller.open("/shop");
-    expect(context.controller.state.project).toMatchObject({ phase: "failed", failedPhase: "installing", message: "설치 실패" });
+    expect(context.controller.state.project).toMatchObject({ phase: "failed", failedPhase: "starting", message: "시작 실패" });
     await context.controller.retryOpen();
     expect(context.controller.state.project?.phase).toBe("ready");
   });
@@ -191,7 +191,7 @@ describe("열기와 닫기", () => {
 
   it("묻는 도중 닫으면 그만둔다", async () => {
     context.runner.open.mockImplementationOnce(async (_dir, { ask }) => {
-      expect(await ask({ type: "install", command: "npm install", dir: "/shop" })).toBeNull();
+      expect(await ask({ type: "frontend", options: [] })).toBeNull();
       throw new DOMException("취소했습니다.", "AbortError");
     });
     void context.controller.open("/shop");
@@ -419,7 +419,7 @@ describe("종료", () => {
   it("실패한 명령의 원래 출력은 로그에 겹치지 않게 남긴다", async () => {
     context.runner.open.mockImplementationOnce(async (_dir, { onEvent }) => {
       onEvent({ type: "log", stream: "stderr", line: "한 줄" });
-      throw Object.assign(new Error("설치 실패"), { detail: "한 줄\n두 줄\n" });
+      throw Object.assign(new Error("시작 실패"), { detail: "한 줄\n두 줄\n" });
     });
     await context.controller.open("/shop");
     expect(context.controller.logs.map((item) => item.line)).toEqual(["한 줄", "두 줄"]);

@@ -18,7 +18,6 @@ export function scopeLabel(scope: ApplyScope, kind: ComponentKind): string {
 
 export const PHASE_LABEL: Record<SessionPhase, string> = {
   checking: "프로젝트 확인",
-  installing: "패키지 확인",
   starting: "개발 서버 시작",
   ready: "실행 중",
   stopping: "정리 중",
