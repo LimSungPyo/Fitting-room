@@ -12,6 +12,8 @@ interface TargetViewOptions {
   appContents: WebContents;
   device: DeviceId;
   onState(state: AppState["target"]): void;
+  /** 새 문서로 막 바뀌어 페이지 스크립트가 아직 돌지 않은 때 */
+  onNavigated(): void;
   onBlocked(message: string): void;
   /** true를 돌려주면 대상 페이지에 키를 넘기지 않는다 */
   onInput(input: Input): boolean;
@@ -26,6 +28,7 @@ export class TargetView implements TargetPort {
   #device: DeviceId;
   #covered = false;
   #failed = false;
+  readonly #running = new Set<(reason: Error) => void>();
 
   constructor(options: TargetViewOptions) {
     this.#options = options;
@@ -51,6 +54,7 @@ export class TargetView implements TargetPort {
     const view = this.#view;
     if (!view) return;
     this.#view = null;
+    this.#interrupt();
     this.#options.window.contentView.removeChildView(view);
     view.webContents.close();
   }
@@ -74,7 +78,23 @@ export class TargetView implements TargetPort {
   async evaluate(code: string): Promise<unknown> {
     const contents = this.#view?.webContents;
     if (!contents) throw new Error("대상 화면이 열려 있지 않습니다.");
-    return contents.executeJavaScript(code);
+    // webContents 쪽 메서드는 페이지가 다 열릴 때까지 기다려서, 스크립트를 일찍 넣을 수 없다.
+    // 실행 중에 페이지가 바뀌면 답이 영영 오지 않을 수 있어 직접 끊는다.
+    let stop!: (reason: Error) => void;
+    const interrupted = new Promise<never>((_resolve, reject) => {
+      stop = reject;
+    });
+    this.#running.add(stop);
+    try {
+      return await Promise.race([contents.mainFrame.executeJavaScript(code), interrupted]);
+    } finally {
+      this.#running.delete(stop);
+    }
+  }
+
+  #interrupt(): void {
+    for (const stop of this.#running) stop(new Error("대상 화면이 새로 열려 중단했습니다."));
+    this.#running.clear();
   }
 
   setArea(area: Rect | null): void {
@@ -153,7 +173,11 @@ export class TargetView implements TargetPort {
     contents.on("did-start-navigation", (event) => {
       if (event.isMainFrame && !event.isSameDocument) this.#setFailed(null, true);
     });
-    contents.on("did-navigate", () => this.#layout());
+    contents.on("did-navigate", () => {
+      this.#interrupt();
+      this.#layout();
+      this.#options.onNavigated();
+    });
     contents.on("dom-ready", () => {
       if (!this.#failed) this.#setFailed(null, false);
     });
@@ -167,6 +191,7 @@ export class TargetView implements TargetPort {
     });
     contents.on("render-process-gone", (_event, details) => {
       if (this.#view?.webContents !== contents) return;
+      this.#interrupt();
       this.#setFailed(`대상 화면이 멈췄습니다. (${details.reason})`, false);
     });
     contents.on("before-input-event", (event, input) => {

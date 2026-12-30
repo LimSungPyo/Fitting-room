@@ -1,5 +1,5 @@
 import type { PickedElement } from "@fitting-room/contract";
-import type { Picker, PickerOptions } from "../services";
+import type { Picker, PickerOptions } from "@fitting-room/picker";
 import { BUTTON_FILE, PAGE_FILE } from "./project";
 
 const PAGE_SCRIPT = `(() => {
@@ -26,6 +26,7 @@ const PAGE_SCRIPT = `(() => {
   let stop = null;
   let marks = [];
   window.__fakePicker = {
+    get picking() { return stop !== null; },
     pick() {
       stop?.(null);
       return new Promise((resolve) => {
@@ -54,6 +55,7 @@ const PAGE_SCRIPT = `(() => {
         place(mark, element);
         marks.push(mark);
       }
+      return marks.length;
     },
   };
 })();`;
@@ -87,9 +89,10 @@ export function createFakePicker({ evaluate }: PickerOptions): Picker {
     return raw && toPicked(raw);
   };
   return {
+    install: async () => void (await evaluate(PAGE_SCRIPT)),
     pick: () => pickedFrom(call("pick")),
     cancel: async () => void (await call("cancel")),
-    highlight: async (locations) => void (await call("highlight", locations.map((item) => item.line))),
+    highlight: async (locations) => (await call("highlight", locations.map((item) => item.line))) as number,
     clearHighlight: async () => void (await call("clear")),
     identify: (point) => pickedFrom(call("identify", point)),
   };

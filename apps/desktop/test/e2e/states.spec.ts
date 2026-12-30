@@ -55,7 +55,7 @@ test("선택 모드는 대상 화면의 Esc로 끝난다", async ({ app }) => {
   const button = app.page.getByRole("button", { name: "고르는 중" });
   await app.press("target", "c", [MOD, "shift"]);
   await expect(button).toBeVisible();
-  await expect.poll(() => app.inTarget("Boolean(window.__fakePicker)")).toBe(true);
+  await app.waitForPicking();
   await app.press("target", "Escape");
   await expect(button).toBeHidden();
 });

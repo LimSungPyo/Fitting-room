@@ -25,7 +25,7 @@ export class TestApp {
       args: [APP_DIR, `--user-data-dir=${join(this.root, "user-data")}`],
       env: {
         ...(process.env as Record<string, string>),
-        FITTING_ROOM_FAKES: "all",
+        FITTING_ROOM_FAKES: "picker,editor",
         FITTING_ROOM_FAKE_EVENTS: this.#events,
         FITTING_ROOM_FAKE_STEP_MS: "250",
         ...env,
@@ -118,10 +118,9 @@ export class TestApp {
   async pick(text: string): Promise<void> {
     await this.page.getByRole("button", { name: "선택 모드" }).click();
     await expect(this.page.getByRole("button", { name: "고르는 중" })).toBeVisible();
-    // 선택 스크립트가 페이지에 들어간 뒤에 눌러야 한다.
-    await expect.poll(() => this.inTarget("Boolean(window.__fakePicker)")).toBe(true);
+    await this.waitForPicking();
     await this.clickInTarget(text);
-    await expect(this.inspector.getByText("컴포넌트")).toBeVisible();
+    await expect(this.inspector.getByRole("heading", { level: 2 })).toContainText(`‘${text}’`);
   }
 
   async applyStyle(name: string): Promise<void> {
@@ -129,6 +128,16 @@ export class TestApp {
     const row = this.inspector.getByRole("listitem").filter({ hasText: name });
     const { height } = (await row.boundingBox())!;
     await row.click({ position: { x: 20, y: height - 12 } });
+  }
+
+  /** 페이지 안의 선택 스크립트가 켜진 뒤에 눌러야 한다. 앞은 가짜, 뒤는 실제 picker의 표시다. */
+  async waitForPicking(): Promise<void> {
+    await expect
+      .poll(() =>
+        this.inTarget(`window.__fakePicker?.picking === true ||
+          document.querySelector("[data-fitting-room]")?.style.cursor === "crosshair"`),
+      )
+      .toBe(true);
   }
 
   get inspector() {

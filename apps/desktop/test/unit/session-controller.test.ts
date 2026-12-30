@@ -69,9 +69,10 @@ function setup() {
     changes: vi.fn(async () => (applied ? edit.files : [])),
   };
   const picker = {
+    install: vi.fn(async () => undefined),
     pick: vi.fn<() => Promise<PickedElement | null>>(async () => picked),
     cancel: vi.fn(async () => undefined),
-    highlight: vi.fn(async () => undefined),
+    highlight: vi.fn(async () => 0),
     clearHighlight: vi.fn(async () => undefined),
     identify: vi.fn(async () => picked),
   };
@@ -269,6 +270,73 @@ describe("선택과 편집", () => {
     pick.resolve(picked);
     await pick.promise;
     expect(context.controller.state).toMatchObject({ selecting: false, selection: null });
+  });
+});
+
+describe("실제 picker의 결과", () => {
+  const at = (line: number) => ({ file: "a.tsx", line, column: 1 });
+  const pickChain = async (...lines: (number | null)[]) => {
+    const chain = lines.map((line) => ({ name: "Button", location: line === null ? null : at(line) }));
+    context.picker.pick.mockResolvedValueOnce({ ...picked, chain });
+    await context.controller.open("/shop");
+    await context.controller.setSelecting(true);
+    await vi.waitFor(() => {
+      const { selection } = context.controller.state;
+      expect(selection?.analysis ?? selection?.error).toBeTruthy();
+    });
+  };
+
+  it.each([
+    ["정의", [null, 2]],
+    ["쓴 자리", [1, null, 3]],
+  ])("%s 위치를 모르면 이유를 보여 주고 적용을 막는다", async (_name, lines) => {
+    await pickChain(...lines);
+    expect(context.controller.state.selection?.error).toContain("원본 위치를 찾지 못했습니다");
+    await context.controller.apply("pill", "instance");
+    expect(context.editor.analyze).not.toHaveBeenCalled();
+    expect(context.editor.apply).not.toHaveBeenCalled();
+  });
+
+  it("더 바깥쪽을 모르면 아는 데까지만 편집기에 넘긴다", async () => {
+    await pickChain(1, 2, null, 4);
+    const sent = { ...picked, chain: [1, 2].map((line) => ({ name: "Button", location: at(line) })) };
+    expect(context.editor.analyze).toHaveBeenCalledWith("/work/shop", sent);
+  });
+
+  it("한 단계뿐인 결과는 그대로 분석한다", async () => {
+    await pickChain(7);
+    expect(context.controller.state.selection).toMatchObject({ error: null, analysis });
+  });
+
+  it("새 페이지로 바뀔 때마다 스크립트를 넣고, 고르던 중이면 취소한다", async () => {
+    context.picker.pick.mockReturnValueOnce(new Promise(() => undefined));
+    await context.controller.open("/shop");
+    await context.controller.setSelecting(true);
+    context.controller.onTargetState({ loading: true, error: null });
+    context.controller.onTargetNavigated();
+    expect(context.picker.cancel).toHaveBeenCalled();
+    expect(context.picker.install).toHaveBeenCalledTimes(1);
+    expect(context.controller.state.selecting).toBe(false);
+  });
+
+  it("강조한 개수를 상태에 남기고, 끄면 지운다", async () => {
+    await openAndPick();
+    context.picker.highlight.mockResolvedValueOnce(3);
+    await context.controller.setHighlight("instance");
+    expect(context.controller.state.highlighted).toBe(3);
+    await context.controller.setHighlight(null);
+    expect(context.controller.state.highlighted).toBeNull();
+  });
+
+  it("대상 페이지가 답하지 않아도 적용과 닫기가 멈추지 않는다", async () => {
+    await openAndPick();
+    await context.controller.setHighlight("instance");
+    context.picker.clearHighlight.mockReturnValue(new Promise(() => undefined));
+    context.picker.cancel.mockReturnValue(new Promise(() => undefined));
+    await context.controller.apply("pill", "instance");
+    expect(context.editor.apply).toHaveBeenCalled();
+    await context.controller.undo();
+    expect(await context.controller.confirmClose("quit")).toBe(true);
   });
 });
 

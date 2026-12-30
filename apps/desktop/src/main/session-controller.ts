@@ -49,11 +49,23 @@ const isAbort = (error: unknown): boolean => error instanceof Error && error.nam
 const messageOf = (error: unknown): string =>
   error instanceof Error && error.message ? error.message : "알 수 없는 오류가 났습니다.";
 
+const NOT_LOCATED = "원본 위치를 찾지 못했습니다. 화면을 새로 고친 뒤 다시 골라 주세요.";
+
+/**
+ * 편집기에는 확인된 위치만 넘긴다. 정의나 쓴 자리를 모르면 null이다.
+ * 더 바깥쪽을 모르면 거기서 끊는다. 건너뛰면 엉뚱한 바깥 요소를 쓴 자리로 볼 수 있다.
+ */
+function locatedChain(picked: PickedElement): PickedElement | null {
+  const unknown = picked.chain.findIndex((item) => item.location === null);
+  if (picked.chain.length === 0 || unknown === 0 || unknown === 1) return null;
+  return unknown < 0 ? picked : { ...picked, chain: picked.chain.slice(0, unknown) };
+}
+
 const EMPTY_SESSION_STATE = {
   target: { loading: false, error: null },
   selecting: false,
   selection: null,
-  highlighting: false,
+  highlighted: null,
   applied: null,
   busy: null,
   changes: [],
@@ -83,6 +95,7 @@ export class SessionController {
   #redoDepth = 0;
   #pickToken = 0;
   #analysisToken = 0;
+  #highlightToken = 0;
 
   #logs: LogLine[] = [];
   #pendingLogs: LogLine[] = [];
@@ -302,7 +315,8 @@ export class SessionController {
       await this.#editing;
       const fileCount = await this.#countUnsaved();
       if (fileCount === 0) return true;
-      await this.setSelecting(false);
+      // 대상 페이지가 멈춰 있어도 닫을 수 있어야 하므로 페이지의 답은 기다리지 않는다.
+      void this.setSelecting(false);
       const decision = await new Promise<CloseDecision>((resolve) => {
         this.#answerPrompt = resolve;
         this.#set({ closePrompt: { reason, fileCount, saving: false } });
@@ -368,8 +382,7 @@ export class SessionController {
       await picker.cancel().catch(() => undefined);
       return;
     }
-    await this.setHighlight(null);
-    if (token !== this.#pickToken) return;
+    void this.setHighlight(null);
     this.#set({ selecting: true });
     this.#target.focus();
     // 고를 때까지 끝나지 않으므로 기다리지 않는다. 기다리면 IPC 응답도 그만큼 늦어진다.
@@ -408,21 +421,23 @@ export class SessionController {
   }
 
   async clearSelection(): Promise<void> {
-    await this.setHighlight(null);
+    void this.setHighlight(null);
     this.#analysisToken += 1;
     this.#set({ selection: null, applied: null });
   }
 
   async setHighlight(scope: ApplyScope | null): Promise<void> {
     const picker = this.#picker;
-    if (!picker || (scope === null && !this.#state.highlighting)) return;
+    if (!picker || (scope === null && this.#state.highlighted === null)) return;
+    const token = (this.#highlightToken += 1);
     const option = this.#state.selection?.analysis?.scopes.find((item) => item.scope === scope);
     try {
-      if (option) await picker.highlight(option.usages);
-      else await picker.clearHighlight();
-      this.#set({ highlighting: Boolean(option) });
+      if (!option) this.#set({ highlighted: null });
+      const count = option ? await picker.highlight(option.usages) : await picker.clearHighlight();
+      if (typeof count === "number" && token === this.#highlightToken) this.#set({ highlighted: count });
     } catch (error) {
-      this.#set({ highlighting: false });
+      if (!option || token !== this.#highlightToken) return;
+      this.#set({ highlighted: null });
       this.notify("error", `사용된 곳을 표시하지 못했습니다. ${messageOf(error)}`);
     }
   }
@@ -438,12 +453,17 @@ export class SessionController {
     const picked = this.#state.selection?.picked;
     if (!session || !picked) return;
     const token = (this.#analysisToken += 1);
+    const known = locatedChain(picked);
+    if (!known) {
+      this.#set({ selection: { picked, analysis: null, error: NOT_LOCATED } });
+      return;
+    }
     try {
-      const analysis = await this.#services.editor.analyze(session.projectDir, picked);
+      const analysis = await this.#services.editor.analyze(session.projectDir, known);
       if (token === this.#analysisToken) this.#set({ selection: { picked, analysis, error: null } });
     } catch (error) {
       if (token !== this.#analysisToken) return;
-      this.#set({ selection: { picked, analysis: null, error: messageOf(error) } });
+      this.#set({ selection: { picked, analysis: null, error: `코드를 분석하지 못했습니다. ${messageOf(error)}` } });
     }
   }
 
@@ -452,14 +472,15 @@ export class SessionController {
     const selection = this.#state.selection;
     const option = selection?.analysis?.scopes.find((item) => item.scope === scope);
     const style = this.#services.styles.find((item) => item.id === styleId);
-    if (!selection || !option) return;
+    const picked = selection && locatedChain(selection.picked);
+    if (!picked || !option) return;
     if (!option.available || !style) {
       this.notify("error", option.reason ?? "적용할 수 없는 스타일입니다.");
       return;
     }
     await this.#edit("apply", async (session) => {
       const { editor } = this.#services;
-      const result = await editor.apply(session.projectDir, selection.picked, styleId, scope);
+      const result = await editor.apply(session.projectDir, picked, styleId, scope);
       this.#undoDepth += 1;
       this.#redoDepth = 0;
       this.#set({ applied: { styleId, scope } });
@@ -501,7 +522,7 @@ export class SessionController {
     this.#set({ busy: kind });
     const work = async () => {
       try {
-        await this.setHighlight(null);
+        void this.setHighlight(null);
         const files = await run(session);
         const { selection } = this.#state;
         if (selection) {
@@ -530,11 +551,18 @@ export class SessionController {
   onTargetState(target: AppState["target"]): void {
     // 페이지가 새로 뜨면 넣어 둔 선택 스크립트도 사라진다.
     if (target.loading) {
-      this.#pickToken += 1;
-      this.#set({ target, selecting: false, highlighting: false });
+      if (this.#state.selecting) void this.setSelecting(false);
+      this.#highlightToken += 1;
+      this.#set({ target, highlighted: null });
     } else {
       this.#set({ target });
     }
+  }
+
+  /** 새 페이지의 스크립트가 돌기 전에 불러야 picker가 처음부터 코드 위치를 기록한다. */
+  onTargetNavigated(): void {
+    // 실패해도 다음에 고를 때 picker가 다시 넣는다.
+    this.#picker?.install().catch(() => undefined);
   }
 
   // ── 설정 ────────────────────────────────────────────

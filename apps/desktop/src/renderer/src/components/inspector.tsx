@@ -93,7 +93,8 @@ function Summary({ selection }: { selection: SelectionState }) {
 function ScopePicker({ selection }: { selection: SelectionState }) {
   const id = useId();
   const value = useStore(activeScope);
-  const highlighting = useStore((state) => state.app.highlighting);
+  const highlighted = useStore((state) => state.app.highlighted);
+  const highlighting = highlighted !== null;
   const scopes = selection.analysis?.scopes ?? [];
 
   const reasons = new Set(scopes.map((option) => (option.available ? null : option.reason)));
@@ -157,6 +158,11 @@ function ScopePicker({ selection }: { selection: SelectionState }) {
           </div>
         ))}
       </RadioGroup>
+      {highlighting && (
+        <p role="status" className="mt-1 text-xs text-muted-foreground">
+          {highlighted > 0 ? `이 화면에 ${highlighted}곳 표시` : "이 화면에는 쓴 곳이 없습니다."}
+        </p>
+      )}
     </section>
   );
 }
@@ -248,9 +254,12 @@ export function Inspector() {
         <>
           <Summary selection={selection} />
           {selection.error && (
-            <p role="alert" className="m-3 border-l-2 border-destructive pl-3 select-text">
-              코드를 분석하지 못했습니다. {selection.error}
-            </p>
+            <div role="alert" className="m-3 border-l-2 border-destructive pl-3">
+              <p className="select-text">{selection.error}</p>
+              <Button variant="outline" className="mt-2" onClick={() => runCommand("reload")}>
+                화면 새로 고침
+              </Button>
+            </div>
           )}
           {!selection.analysis && !selection.error && (
             <p className="p-3 text-muted-foreground">코드를 찾고 있습니다…</p>

@@ -12,7 +12,7 @@ test("키보드만으로 열고, 고르고, 적용하고, 되돌린다", async (
 
   await app.press("app", "c", [MOD, "shift"]);
   await expect(page.getByText("Tab으로 옮기고 Enter로 고릅니다")).toBeVisible();
-  await expect.poll(() => app.inTarget("Boolean(window.__fakePicker)")).toBe(true);
+  await app.waitForPicking();
   await app.press("target", "Tab");
   await app.press("target", "Tab");
   await expect.poll(() => app.inTarget("document.activeElement.textContent")).toBe("둘러보기");

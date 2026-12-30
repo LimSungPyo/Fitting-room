@@ -61,7 +61,8 @@ export interface AppState {
   target: { loading: boolean; error: string | null };
   selecting: boolean;
   selection: SelectionState | null;
-  highlighting: boolean;
+  /** 화면에 표시한 사용처 수. 표시하지 않으면 null */
+  highlighted: number | null;
   /** 마지막으로 적용한 스타일. 되돌리면 비운다 */
   applied: { styleId: string; scope: ApplyScope } | null;
   busy: "apply" | "undo" | "redo" | null;

@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import type { Server } from "node:http";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
-import type { Runner, RunnerEvent, SessionPhase } from "@fitting-room/contract";
+import type { Runner, RunnerEvent, Session, SessionPhase } from "@fitting-room/contract";
 import { createFakeProject, renderPage } from "./project";
 
 const FIRST_PORT = 46_000;
@@ -11,6 +11,12 @@ const LAST_PORT = 46_999;
 const COMPOSE_FILES = ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"];
 
 const stepMs = () => Number(process.env["FITTING_ROOM_FAKE_STEP_MS"] ?? 700);
+
+/** 실제 Next 화면으로 하는 시험은 미리 띄운 서버의 정보를 여기에 넣는다. */
+function externalSession(): Pick<Session, "projectDir" | "url" | "pathMappings"> | null {
+  const json = process.env["FITTING_ROOM_FAKE_SESSION"];
+  return json ? (JSON.parse(json) as Pick<Session, "projectDir" | "url" | "pathMappings">) : null;
+}
 
 /** E2E가 앱이 꺼진 뒤에도 호출 순서를 확인할 수 있게 파일에 남긴다. */
 function record(event: string): void {
@@ -96,6 +102,7 @@ export function createFakeRunner(): Runner {
         url: `http://localhost:${port}`,
         pathMappings: [{ container: "/app", project: "." }],
         originalHasUncommittedChanges: process.env["FITTING_ROOM_FAKE_DIRTY"] === "1",
+        ...externalSession(),
       };
     },
 

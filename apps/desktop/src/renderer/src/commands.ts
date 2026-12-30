@@ -74,7 +74,7 @@ export const commands: AppCommand[] = [
     id: "highlight",
     label: "사용된 곳 표시 켜기/끄기",
     enabled: () => activeScope(useStore.getState()) !== null,
-    run: () => void api.setHighlight(app().highlighting ? null : activeScope(useStore.getState())),
+    run: () => void api.setHighlight(app().highlighted !== null ? null : activeScope(useStore.getState())),
   },
   {
     id: "clear-selection",

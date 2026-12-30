@@ -91,6 +91,7 @@ function run(): void {
     appContents: window.webContents,
     device: store.settings.device,
     onState: (state) => controller.onTargetState(state),
+    onNavigated: () => controller.onTargetNavigated(),
     onBlocked: (message) => controller.notify("error", message),
     onInput: (input) => onInput(input, "target"),
   });
