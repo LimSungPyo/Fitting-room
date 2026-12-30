@@ -60,7 +60,7 @@ function planRaw(raw: Raw, style: StyleItem, scope: ApplyScope): Plan {
   return { edits, expected: new Map([[WHOLE, final]]), variant: null };
 }
 
-function insertAttribute(file: SourceFile, element: Node, text: string): TextEdit {
+export function insertAttribute(file: SourceFile, element: Node, text: string): TextEdit {
   const after = (element.typeArguments ?? element.typeParameters ?? element.name).end as number;
   return { file, start: after, end: after, text: ` ${text}` };
 }

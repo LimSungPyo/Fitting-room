@@ -14,6 +14,7 @@
     "@babel/parser": "^8.1.9",
     "@fitting-room/catalog": "workspace:*",
     "@fitting-room/contract": "workspace:*",
+    "@vue/compiler-dom": "^3.5.48",
     "diff": "^9.0.0",
     "get-tsconfig": "^4.14.8",
     "recast": "^0.25.3",

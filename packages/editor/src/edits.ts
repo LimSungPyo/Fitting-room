@@ -4,7 +4,7 @@ import type { StaticItem } from "./evaluate";
 import type { Node, SourceFile } from "./project";
 
 export interface TextEdit {
-  file: SourceFile;
+  file: Pick<SourceFile, "path" | "text">;
   start: number;
   end: number;
   text: string;
@@ -87,7 +87,7 @@ export function rewrite(pieces: StaticItem[], change: { remove?: string[]; prepe
   return edits;
 }
 
-export const newline = (file: SourceFile): string => (file.text.includes("\r\n") ? "\r\n" : "\n");
+export const newline = (file: Pick<SourceFile, "text">): string => (file.text.includes("\r\n") ? "\r\n" : "\n");
 
 /** 객체 끝에 항목을 더한다. 줄 끝 주석과 쉼표 습관을 지킨다 */
 export function appendProperty(file: SourceFile, object: Node, name: string, value: string): TextEdit[] {
@@ -122,7 +122,7 @@ export function appendUnionMember(file: SourceFile, members: Node[], name: strin
 
 export function applyEdits(edits: TextEdit[]): Map<string, { before: string; after: string }> {
   const result = new Map<string, { before: string; after: string }>();
-  const byFile = new Map<SourceFile, TextEdit[]>();
+  const byFile = new Map<TextEdit["file"], TextEdit[]>();
   for (const edit of edits) byFile.set(edit.file, [...(byFile.get(edit.file) ?? []), edit]);
   for (const [file, list] of byFile) {
     let after = file.text;

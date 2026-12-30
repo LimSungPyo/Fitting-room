@@ -43,6 +43,17 @@ export interface RawScan {
   stacks: string[];
 }
 
+/** 화면의 형제 목록 하나. e:태그, x(컴포넌트), t(글자), c(주석), f(묶음)로 적는다 */
+export interface VueLevel {
+  /** 형제가 아주 많은 v-for면 null이고 item만 있다 */
+  items: string[] | null;
+  item?: string;
+  index: number;
+  key: string | number | null;
+  /** 컴포넌트에 넘긴 slot의 내용이면 그 Fragment의 key */
+  slot: string | null;
+}
+
 export interface ChunkLine {
   text: string;
   /** Turbopack chunk 안의 모듈 id. 모듈 구분이 없는 스크립트면 null */
@@ -57,6 +68,8 @@ export interface PickerOptions {
   /** 대상 화면 주소. 소스맵은 이 주소와 같은 origin에서만 받는다 */
   url: string;
   pathMappings: PathMapping[];
+  /** projectDir 기준 상대 경로의 지금 내용. Vue 템플릿에서 줄 번호를 찾을 때 쓴다 */
+  readSource?(file: string): Promise<string | null>;
 }
 
 export interface Picker {

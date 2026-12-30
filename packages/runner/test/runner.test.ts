@@ -114,7 +114,7 @@ setTimeout(() => early.close(() => { process.argv = [process.argv[0], "next", "d
   });
 
   it("프론트엔드가 없으면 이유를 알린다", async () => {
-    await expect(runner.open(temporaryDir(), recorder().options)).rejects.toThrow("React 프론트엔드를 찾지 못했습니다");
+    await expect(runner.open(temporaryDir(), recorder().options)).rejects.toThrow("React나 Vue 프론트엔드를 찾지 못했습니다");
   });
 
   it("서버가 뜨지 못하면 로그를 함께 돌려준다", async () => {

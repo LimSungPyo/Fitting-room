@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { EditResult } from "@fitting-room/contract";
 import { Refusal } from "./errors";
@@ -7,7 +7,17 @@ import type { Project } from "./project";
 
 type FileChange = EditResult["files"][number];
 
+/** 앱이 만드는 스타일 파일. 없는 것과 빈 것을 같게 보고, 비면 지운다 */
+const isOwn = (file: string) => /(^|\/)fitting-room(\.module)?\.css$/.test(file);
+
+function put(project: Project, file: string, text: string, write = writeFileSync as (path: string, text: string) => void): void {
+  const target = path.join(project.root, file);
+  if (isOwn(file) && text === "") rmSync(target, { force: true });
+  else write(target, text);
+}
+
 function read(project: Project, file: string): string | null {
+  if (isOwn(file) && !existsSync(path.join(project.root, file))) return project.isPlace(file) ? "" : null;
   if (project.inside(file) !== file) return null;
   const bytes = readFileSync(path.join(project.root, file));
   const text = bytes.toString("utf8");
@@ -27,13 +37,13 @@ export function writeAll(project: Project, files: FileChange[], write = writeFil
     for (const change of files) {
       touched.push(change);
       // 이름을 바꿔 끼우면 에디터나 개발 서버가 다른 파일로 볼 수 있어 제자리에 쓴다
-      write(path.join(project.root, change.file), change.after);
+      put(project, change.file, change.after, write);
     }
   } catch (error) {
     const stuck: string[] = [];
     for (const { file, before } of touched) {
       try {
-        writeFileSync(path.join(project.root, file), before);
+        put(project, file, before);
       } catch {
         if (read(project, file) !== before) stuck.push(file);
       }

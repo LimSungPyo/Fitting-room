@@ -117,6 +117,14 @@ export class TestApp {
     }, { pattern: TARGET_URL.source, ...point });
   }
 
+  /** 고르느라 올려 둔 포인터를 치워 hover가 아닌 평소 배경색을 읽는다. */
+  async backgroundOf(text: string): Promise<string> {
+    await this.electron.evaluate(({ webContents }, pattern) => {
+      webContents.getAllWebContents().find((item) => new RegExp(pattern).test(item.getURL()))?.sendInputEvent({ type: "mouseMove", x: 1, y: 1 });
+    }, TARGET_URL.source);
+    return this.inTarget(`getComputedStyle([...document.querySelectorAll("button, a")].find((item) => item.textContent.trim() === ${JSON.stringify(text)})).backgroundColor`);
+  }
+
   async pick(text: string): Promise<void> {
     await this.page.getByRole("button", { name: "선택 모드" }).click();
     await expect(this.page.getByRole("button", { name: "고르는 중" })).toBeVisible();

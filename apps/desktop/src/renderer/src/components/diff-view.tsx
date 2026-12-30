@@ -6,9 +6,12 @@ import EditorWorker from "monaco-editor/editor/editor.worker?worker";
 import "monaco-editor/features/codicon/register";
 import "monaco-editor/features/diffEditor/register";
 import "monaco-editor/languages/definitions/css/register";
+import "monaco-editor/languages/definitions/html/register";
 import "monaco-editor/languages/definitions/javascript/register";
 import "monaco-editor/languages/definitions/typescript/register";
 import { useEffect, useRef } from "react";
+
+monaco.languages.register({ id: "html", extensions: [".vue"] });
 
 self.MonacoEnvironment = { getWorker: () => new EditorWorker() };
 
