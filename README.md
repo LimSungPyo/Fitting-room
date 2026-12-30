@@ -28,10 +28,19 @@ pnpm --filter @fitting-room/desktop start
 - 폴더에서 Next.js, Vite, React Router, Create React App 화면을 찾아 `package.json`의 개발 스크립트를 실행한다. 여러 개면 고르게 한다.
 - 포트는 프로젝트가 정한 것을 쓴다. 다른 프로그램이 쓰고 있어 바뀌면 알려 준다.
 - 같은 폴더의 개발 서버가 이미 떠 있으면(Docker 포함) 연결만 하고, 닫아도 끄지 않는다.
-- 패키지가 설치되어 있지 않으면 설치할지 먼저 묻는다.
+- 패키지는 미리 설치해 둔다. npm, pnpm, yarn, bun 중 무엇을 쓰는지는 lock 파일을 보고 알아낸다.
 - 닫으면 앱이 띄운 개발 서버만 끈다. 바꾼 코드는 그대로 둘지 되돌릴지 고른다.
 
 React 19와 Tailwind를 쓰는 프로젝트여야 한다. Next.js와 Vite는 실제로 띄워 확인했고, macOS에서만 시험했다. 고른 프론트엔드 폴더 밖의 코드(모노레포의 공용 UI 패키지 등)는 고치지 못한다.
+
+## Mac 앱 만들기
+
+```bash
+pnpm --filter @fitting-room/desktop dist:mac   # apps/desktop/release/에 .dmg가 생긴다
+pnpm --filter @fitting-room/desktop test:mac   # 만든 앱으로 실제 프로젝트 시험
+```
+
+Apple Silicon용이다. Apple 개발자 인증서로 서명하지 않아서, 내려받은 다른 Mac에서는 처음 열 때 시스템 설정 → 개인정보 보호 및 보안에서 허용해야 한다.
 
 ## 시험
 

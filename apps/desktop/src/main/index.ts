@@ -54,6 +54,8 @@ function createWindow(): BrowserWindow {
 }
 
 function run(): void {
+  // 포장한 앱은 묶인 아이콘을 쓴다. 터미널에서 켜면 Electron 아이콘이 나와서 바꿔 준다.
+  if (!app.isPackaged) app.dock?.setIcon(join(import.meta.dirname, "../../build/icon.png"));
   if (devUrl) applyDevPolicy(devUrl);
   else serveApp(join(import.meta.dirname, "../renderer"));
   session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
