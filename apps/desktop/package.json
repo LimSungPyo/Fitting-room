@@ -1,7 +1,7 @@
 {
   "name": "@fitting-room/desktop",
   "productName": "Fitting Room",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "화면에서 컴포넌트를 골라 스타일을 입혀 보고 코드에 반영하는 데스크톱 앱",
   "private": true,
   "type": "module",
@@ -15,7 +15,7 @@
     "test": "vitest run",
     "test:e2e": "install-electron && electron-vite build && playwright test",
     "test:real": "install-electron && electron-vite build && playwright test --config playwright.real.config.ts",
-    "test:mac": "FITTING_ROOM_APP=\"$PWD/release/mac-arm64/Fitting Room.app/Contents/MacOS/Fitting Room\" playwright test --config playwright.real.config.ts --workers 1"
+    "test:mac": "FITTING_ROOM_APP=\"$PWD/release/mac-arm64/Fitting Room.app/Contents/MacOS/Fitting Room\" playwright test --config playwright.real.config.ts"
   },
   "devDependencies": {
     "@fitting-room/catalog": "workspace:*",

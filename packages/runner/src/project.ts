@@ -88,7 +88,7 @@ const LOCK_FILES: [string, PackageManager][] = [
 ];
 
 /** 프로젝트 폴더에서 저장소 맨 위까지 */
-async function foldersUp(dir: string): Promise<string[]> {
+export async function foldersUp(dir: string): Promise<string[]> {
   const folders: string[] = [];
   for (let current = dir; ; current = path.dirname(current)) {
     if (current === os.homedir() && current !== dir) return folders;

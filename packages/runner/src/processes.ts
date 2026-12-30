@@ -161,10 +161,10 @@ export async function listeningPorts(pids: number[]): Promise<number[]> {
   return portsOf([...parseLsof(output).values()].flat());
 }
 
-/** 이 폴더에서 도는 프로세스가 연 포트 */
-export async function portsServedFrom(dir: string): Promise<number[]> {
+/** 포트를 열고 있는 프로세스마다 도는 폴더와 포트 */
+export async function servingFolders(): Promise<{ folder: string; ports: number[] }[]> {
   const listeners = parseLsof(await query("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpn"]));
   if (listeners.size === 0) return [];
   const folders = parseLsof(await query("lsof", ["-a", "-d", "cwd", "-p", [...listeners.keys()].join(","), "-Fpn"]));
-  return portsOf([...folders].flatMap(([pid, names]) => (names.includes(dir) ? listeners.get(pid)! : [])));
+  return [...folders].flatMap(([pid, [folder]]) => (folder ? [{ folder, ports: portsOf(listeners.get(pid)!) }] : []));
 }
