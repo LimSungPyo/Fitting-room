@@ -1,0 +1,156 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { _electron, test as base, expect } from "@playwright/test";
+import type { ElectronApplication, Page } from "@playwright/test";
+
+const APP_DIR = join(import.meta.dirname, "../..");
+const TARGET_URL = /^http:\/\/localhost:46\d{3}\/$/;
+/** 지정하면 주요 상태의 화면을 여기에 남긴다. 저장소에는 넣지 않는다. */
+const SCREENS_DIR = process.env["FITTING_ROOM_SCREENS"];
+
+export class TestApp {
+  readonly root = mkdtempSync(join(tmpdir(), "fitting-room-e2e-"));
+  readonly #events = join(this.root, "events.log");
+  electron!: ElectronApplication;
+  page!: Page;
+  /** 앱 화면의 콘솔 오류. CSP가 막은 것도 여기에 잡힌다 */
+  readonly consoleErrors: string[] = [];
+
+  async launch(env: Record<string, string> = {}, theme: "dark" | "light" = "dark"): Promise<void> {
+    this.electron = await _electron.launch({
+      // 기본값은 밝은 테마로 고정하는 것이라, 앱이 시스템 테마를 따르는지 볼 수 없다.
+      colorScheme: null,
+      args: [APP_DIR, `--user-data-dir=${join(this.root, "user-data")}`],
+      env: {
+        ...(process.env as Record<string, string>),
+        FITTING_ROOM_FAKE_EVENTS: this.#events,
+        FITTING_ROOM_FAKE_STEP_MS: "250",
+        ...env,
+      },
+    });
+    this.page = await this.electron.firstWindow();
+    this.page.on("console", (message) => {
+      if (message.type() === "error") this.consoleErrors.push(message.text());
+    });
+    await this.electron.evaluate(({ nativeTheme }, source) => {
+      nativeTheme.themeSource = source;
+    }, theme);
+    await expect(this.page.getByRole("contentinfo")).toBeVisible();
+  }
+
+  get events(): string[] {
+    return existsSync(this.#events) ? readFileSync(this.#events, "utf8").trim().split("\n") : [];
+  }
+
+  createProject(name: string, compose = true): string {
+    const dir = join(this.root, name);
+    mkdirSync(dir);
+    if (compose) writeFileSync(join(dir, "compose.yml"), "services: {}\n");
+    return dir;
+  }
+
+  /** 운영체제 폴더 창은 자동으로 누를 수 없어 고른 결과만 바꿔 끼운다. */
+  async stubFolderDialog(dir: string): Promise<void> {
+    await this.electron.evaluate(({ dialog }, filePath) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] });
+    }, dir);
+  }
+
+  async openProject(dir: string): Promise<void> {
+    await this.stubFolderDialog(dir);
+    await this.page.getByRole("button", { name: /^폴더 열기/ }).click();
+    await expect(this.page.getByText("실행 중", { exact: true })).toBeVisible();
+    await expect.poll(() => this.inTarget("document.querySelectorAll('button').length").catch(() => 0)).toBe(5);
+  }
+
+  /** 대상 화면의 페이지 안에서 코드를 실행한다. */
+  inTarget<T>(code: string): Promise<T> {
+    return this.electron.evaluate(({ webContents }, [pattern, source]) => {
+      const target = webContents.getAllWebContents().find((item) => new RegExp(pattern!).test(item.getURL()));
+      if (!target) throw new Error("대상 화면이 없습니다.");
+      return target.executeJavaScript(source!);
+    }, [TARGET_URL.source, code]) as Promise<T>;
+  }
+
+  /** 실제 키 입력처럼 main의 before-input-event를 거쳐 보낸다. */
+  async press(where: "app" | "target", keyCode: string, modifiers: ("meta" | "control" | "shift")[] = []): Promise<void> {
+    await this.electron.evaluate(({ webContents }, input) => {
+      const contents = webContents
+        .getAllWebContents()
+        .find((item) => new RegExp(input.pattern).test(item.getURL()) === (input.where === "target"))!;
+      const { keyCode, modifiers } = input;
+      contents.focus();
+      contents.sendInputEvent({ type: "keyDown", keyCode, modifiers });
+      if (keyCode === "Enter") contents.sendInputEvent({ type: "char", keyCode, modifiers });
+      contents.sendInputEvent({ type: "keyUp", keyCode, modifiers });
+    }, { pattern: TARGET_URL.source, where, keyCode, modifiers });
+  }
+
+  async clickInTarget(text: string): Promise<void> {
+    const point = await this.inTarget<{ x: number; y: number }>(`(() => {
+      const element = [...document.querySelectorAll("button, h1, a")].find((item) => item.textContent.trim() === ${JSON.stringify(text)});
+      const rect = element.getBoundingClientRect();
+      return { x: Math.round((rect.x + rect.width / 2) * devicePixelRatio / DPR), y: Math.round((rect.y + rect.height / 2) * devicePixelRatio / DPR) };
+    })()`.replaceAll("DPR", String(await this.page.evaluate(() => devicePixelRatio))));
+    await this.electron.evaluate(({ webContents }, { pattern, x, y }) => {
+      const target = webContents.getAllWebContents().find((item) => new RegExp(pattern).test(item.getURL()))!;
+      target.sendInputEvent({ type: "mouseMove", x, y });
+      target.sendInputEvent({ type: "mouseDown", x, y, button: "left", clickCount: 1 });
+      target.sendInputEvent({ type: "mouseUp", x, y, button: "left", clickCount: 1 });
+    }, { pattern: TARGET_URL.source, ...point });
+  }
+
+  async pick(text: string): Promise<void> {
+    await this.page.getByRole("button", { name: "선택 모드" }).click();
+    await expect(this.page.getByRole("button", { name: "고르는 중" })).toBeVisible();
+    // 선택 스크립트가 페이지에 들어간 뒤에 눌러야 한다.
+    await expect.poll(() => this.inTarget("Boolean(window.__fakePicker)")).toBe(true);
+    await this.clickInTarget(text);
+    await expect(this.inspector.getByText("컴포넌트")).toBeVisible();
+  }
+
+  async applyStyle(name: string): Promise<void> {
+    // 가운데에는 미리보기 버튼이 있어 이름이 적힌 아래쪽을 누른다.
+    const row = this.inspector.getByRole("listitem").filter({ hasText: name });
+    const { height } = (await row.boundingBox())!;
+    await row.click({ position: { x: 20, y: height - 12 } });
+  }
+
+  get inspector() {
+    return this.page.getByRole("complementary", { name: "고른 요소" });
+  }
+
+  async targetView(): Promise<{ visible: boolean; width: number; zoom: number }> {
+    return this.electron.evaluate(({ BrowserWindow }) => {
+      const view = BrowserWindow.getAllWindows()[0]!.contentView.children.at(-1) as Electron.WebContentsView;
+      return { visible: view.getVisible(), width: view.getBounds().width, zoom: view.webContents.getZoomFactor() };
+    });
+  }
+
+  /** WebContentsView까지 함께 담아야 해서 Playwright 대신 macOS 창 캡처를 쓴다. */
+  async screenshot(name: string): Promise<void> {
+    if (!SCREENS_DIR || process.platform !== "darwin") return;
+    mkdirSync(SCREENS_DIR, { recursive: true });
+    const id = await this.electron.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0]!.getMediaSourceId().split(":")[1]!,
+    );
+    await this.page.waitForTimeout(400);
+    execFileSync("screencapture", ["-x", "-o", `-l${id}`, join(SCREENS_DIR, `${name}.png`)]);
+  }
+
+  async dispose(): Promise<void> {
+    await this.electron?.close().catch(() => undefined);
+    rmSync(this.root, { recursive: true, force: true });
+  }
+}
+
+export const test = base.extend<{ app: TestApp }>({
+  app: async ({}, use) => {
+    const app = new TestApp();
+    await use(app);
+    await app.dispose();
+  },
+});
+export { expect };

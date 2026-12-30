@@ -1,0 +1,110 @@
+import { appendFileSync, existsSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import type { Server } from "node:http";
+import { join } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
+import type { Runner, RunnerEvent, SessionPhase } from "@fitting-room/contract";
+import { createFakeProject, renderPage } from "./project";
+
+const FIRST_PORT = 46_000;
+const LAST_PORT = 46_999;
+const COMPOSE_FILES = ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"];
+
+const stepMs = () => Number(process.env["FITTING_ROOM_FAKE_STEP_MS"] ?? 700);
+
+/** E2E가 앱이 꺼진 뒤에도 호출 순서를 확인할 수 있게 파일에 남긴다. */
+function record(event: string): void {
+  const file = process.env["FITTING_ROOM_FAKE_EVENTS"];
+  if (file) appendFileSync(file, `${event}\n`);
+}
+
+async function listen(server: Server): Promise<number> {
+  const count = LAST_PORT - FIRST_PORT + 1;
+  const start = Math.floor(Math.random() * count);
+  for (let offset = 0; offset < count; offset += 1) {
+    const port = FIRST_PORT + ((start + offset) % count);
+    const ok = await new Promise<boolean>((resolve) => {
+      const fail = () => resolve(false);
+      server.once("error", fail);
+      server.listen(port, "127.0.0.1", () => {
+        server.off("error", fail);
+        resolve(true);
+      });
+    });
+    if (ok) return port;
+  }
+  throw new Error("비어 있는 포트를 찾지 못했습니다.");
+}
+
+export function createFakeRunner(): Runner {
+  const sessions = new Map<string, { server: Server; projectDir: string }>();
+
+  return {
+    async open(dir, onEvent) {
+      record("open");
+      const step = async (phase: SessionPhase, message: string, lines: RunnerEvent[] = []) => {
+        onEvent({ type: "phase", phase, message });
+        for (const line of lines) {
+          onEvent(line);
+          await wait(stepMs() / (lines.length + 1));
+        }
+        await wait(stepMs() / (lines.length + 1));
+      };
+      const log = (line: string, stream: "stdout" | "stderr" = "stdout"): RunnerEvent => ({ type: "log", stream, line });
+
+      await step("checking", "Git 저장소와 Compose 파일을 찾고 있습니다", [log(`$ 폴더 확인: ${dir}`)]);
+      if (!COMPOSE_FILES.some((name) => existsSync(join(dir, name)))) {
+        onEvent(log("Compose 파일 없음", "stderr"));
+        throw new Error(
+          "이 폴더에 Docker Compose 파일이 없습니다. docker-compose.yml이 있는 프로젝트 폴더를 열어 주세요.",
+        );
+      }
+      await step("creating-worktree", "원본을 건드리지 않게 작업용 사본을 만듭니다", [
+        log("$ git worktree add --detach"),
+        log("Preparing worktree (detached HEAD 4c1f0aa)"),
+      ]);
+      await step("building", "이미지를 만들고 있습니다", [
+        log("#1 [internal] load build definition from Dockerfile"),
+        log("#5 [2/4] COPY package.json ./"),
+        log("#6 [3/4] RUN npm install"),
+        log("npm warn deprecated inflight@1.0.6", "stderr"),
+        log("#6 DONE 0.4s"),
+      ]);
+      const projectDir = createFakeProject();
+      const server = createServer((request, response) => {
+        response.writeHead(request.url === "/" ? 200 : 404, { "content-type": "text/html; charset=utf-8" });
+        response.end(request.url === "/" ? renderPage(projectDir) : "");
+      });
+      await step("starting", "화면이 응답하기를 기다립니다", [log("web-1  | ▲ Next.js"), log("web-1  | ✓ Ready in 812ms")]);
+      const port = await listen(server);
+      const id = `fake-${port}`;
+      sessions.set(id, { server, projectDir });
+      onEvent({ type: "phase", phase: "ready" });
+      return {
+        id,
+        originalDir: dir,
+        projectDir,
+        url: `http://localhost:${port}`,
+        pathMappings: [{ container: "/app", project: "." }],
+        originalHasUncommittedChanges: process.env["FITTING_ROOM_FAKE_DIRTY"] === "1",
+      };
+    },
+
+    async close(sessionId) {
+      const session = sessions.get(sessionId);
+      if (!session) return;
+      record("close:start");
+      await wait(stepMs());
+      session.server.closeAllConnections();
+      await new Promise((resolve) => session.server.close(resolve));
+      rmSync(session.projectDir, { recursive: true, force: true });
+      sessions.delete(sessionId);
+      record("close:done");
+    },
+
+    async cleanupLeftovers() {
+      record("cleanupLeftovers");
+      return { removed: [] };
+    },
+  };
+}

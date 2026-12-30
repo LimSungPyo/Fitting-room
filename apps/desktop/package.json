@@ -1,0 +1,46 @@
+{
+  "name": "@fitting-room/desktop",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "start": "electron-vite preview",
+    "typecheck": "tsc -p tsconfig.node.json && tsc -p tsconfig.web.json",
+    "test": "vitest run",
+    "test:e2e": "electron-vite build && playwright test"
+  },
+  "dependencies": {
+    "@fitting-room/catalog": "workspace:*",
+    "@fitting-room/contract": "workspace:*",
+    "@fitting-room/editor": "workspace:*",
+    "@fitting-room/picker": "workspace:*",
+    "@fitting-room/runner": "workspace:*"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "cmdk": "^1.1.1",
+    "diff": "^9.0.0",
+    "electron": "~45.8.2",
+    "electron-vite": "^6.0.0",
+    "lucide-react": "^1.96.0",
+    "monaco-editor": "^0.58.0",
+    "radix-ui": "^1.10.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-resizable-panels": "^4.28.2",
+    "tailwind-merge": "^3.7.3",
+    "tailwindcss": "^4.3.5",
+    "vite": "^8.4.6",
+    "zod": "^4.6.7",
+    "zustand": "^5.1.1"
+  }
+}
