@@ -1,0 +1,105 @@
+@import "tailwindcss";
+
+/* 스타일 미리보기가 쓰는 클래스는 앱 코드에 없으므로 카탈로그 원본을 직접 읽게 한다. */
+@source "../../../../../packages/catalog/src";
+@source "../../main/fakes/styles.ts";
+
+/* 미리보기는 늘 밝은 바탕에 그린다. 앱이 어두운 테마여도 카탈로그의 dark: 클래스가 켜지면 안 된다. */
+@custom-variant dark {
+  @media (prefers-color-scheme: dark) {
+    &:not([data-preview] *) {
+      @slot;
+    }
+  }
+}
+
+/*
+ * 기본 Tailwind 토큰(rounded-lg, stone-900 등)은 덮어쓰지 않는다.
+ * 덮어쓰면 미리보기가 사용자 프로젝트에서 보일 모양과 달라진다.
+ */
+:root {
+  color-scheme: light dark;
+  --app-background: #ffffff;
+  --app-chrome: #f4f4f2;
+  --app-canvas: #e6e6e3;
+  --app-foreground: #1d1f21;
+  --app-muted: #ebebe8;
+  --app-muted-foreground: #5f6468;
+  --app-border: #d9d9d5;
+  --app-primary: #17629c;
+  --app-primary-foreground: #ffffff;
+  --app-selected: #dcebf6;
+  --app-success: #2b7a43;
+  --app-warning: #8a5a00;
+  --app-warning-surface: #fbf1d9;
+  --app-destructive: #b3261e;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --app-background: #1f2123;
+    --app-chrome: #1a1c1e;
+    --app-canvas: #131416;
+    --app-foreground: #d9dcde;
+    --app-muted: #2b2e31;
+    --app-muted-foreground: #9aa0a5;
+    --app-border: #34383b;
+    --app-primary: #78b7e6;
+    --app-primary-foreground: #0e1c28;
+    --app-selected: #21384a;
+    --app-success: #7cc28f;
+    --app-warning: #e3b863;
+    --app-warning-surface: #332b1a;
+    --app-destructive: #f0938b;
+  }
+}
+
+@theme inline {
+  --color-background: var(--app-background);
+  --color-chrome: var(--app-chrome);
+  --color-canvas: var(--app-canvas);
+  --color-foreground: var(--app-foreground);
+  --color-popover: var(--app-background);
+  --color-popover-foreground: var(--app-foreground);
+  --color-muted: var(--app-muted);
+  --color-muted-foreground: var(--app-muted-foreground);
+  --color-border: var(--app-border);
+  --color-primary: var(--app-primary);
+  --color-primary-foreground: var(--app-primary-foreground);
+  --color-selected: var(--app-selected);
+  --color-success: var(--app-success);
+  --color-warning: var(--app-warning);
+  --color-warning-surface: var(--app-warning-surface);
+  --color-destructive: var(--app-destructive);
+  --color-ring: var(--app-primary);
+}
+
+@layer base {
+  * {
+    border-color: var(--app-border);
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    background: var(--app-chrome);
+    color: var(--app-foreground);
+    font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Segoe UI", "Malgun Gothic", sans-serif;
+    overflow: hidden;
+    user-select: none;
+    word-break: keep-all;
+  }
+  :focus-visible {
+    outline: 2px solid var(--app-primary);
+    outline-offset: -1px;
+  }
+}
+
+@utility drag-region {
+  -webkit-app-region: drag;
+  & :is(button, [role="radio"], [data-no-drag]) {
+    -webkit-app-region: no-drag;
+  }
+}

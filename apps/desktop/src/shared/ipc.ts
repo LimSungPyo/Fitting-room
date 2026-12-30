@@ -1,0 +1,169 @@
+import type {
+  Analysis,
+  ApplyScope,
+  EditResult,
+  PickedElement,
+  SessionPhase,
+  StyleItem,
+} from "@fitting-room/contract";
+
+export type FileChange = EditResult["files"][number];
+export type DeviceId = "pc" | "tablet" | "mobile";
+export interface Rect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface LayoutSettings {
+  leftWidth: number;
+  leftCollapsed: boolean;
+  bottomHeight: number;
+  bottomCollapsed: boolean;
+}
+
+export interface Settings {
+  device: DeviceId;
+  layout: LayoutSettings;
+}
+
+export interface RecentProject {
+  dir: string;
+  name: string;
+  openedAt: number;
+  /** 폴더가 지워졌거나 옮겨졌으면 true */
+  missing: boolean;
+}
+
+export interface ProjectState {
+  name: string;
+  originalDir: string;
+  phase: SessionPhase;
+  /** 실패했을 때 어느 단계에서 멈췄는지 */
+  failedPhase: SessionPhase | null;
+  message: string | null;
+  url: string | null;
+  originalHasUncommittedChanges: boolean;
+}
+
+export interface SelectionState {
+  picked: PickedElement;
+  analysis: Analysis | null;
+  error: string | null;
+}
+
+export interface AppState {
+  project: ProjectState | null;
+  target: { loading: boolean; error: string | null };
+  selecting: boolean;
+  selection: SelectionState | null;
+  highlighting: boolean;
+  /** 마지막으로 적용한 스타일. 되돌리면 비운다 */
+  applied: { styleId: string; scope: ApplyScope } | null;
+  busy: "apply" | "undo" | "redo" | null;
+  changes: FileChange[];
+  canUndo: boolean;
+  canRedo: boolean;
+  recents: RecentProject[];
+  settings: Settings;
+  shutdown: { status: "cleaning" | "failed"; message: string | null } | null;
+}
+
+export interface LogLine {
+  id: number;
+  stream: "stdout" | "stderr";
+  line: string;
+}
+
+export interface Notice {
+  id: number;
+  tone: "info" | "error";
+  text: string;
+}
+
+export const COMMAND_IDS = [
+  "open-folder",
+  "toggle-select",
+  "undo",
+  "redo",
+  "palette",
+  "toggle-left",
+  "toggle-bottom",
+  "focus-next",
+  "reload",
+] as const;
+export type CommandId = (typeof COMMAND_IDS)[number];
+
+export type AppEvent =
+  | { type: "state"; state: AppState }
+  | { type: "logs"; lines: LogLine[]; reset: boolean }
+  | { type: "notice"; notice: Notice }
+  | { type: "command"; command: CommandId; from: "app" | "target" };
+
+export interface InitialData {
+  state: AppState;
+  logs: LogLine[];
+  styles: StyleItem[];
+  platform: string;
+}
+
+/** 이름마다 `ipcMain.handle` 하나와 짝을 이룬다. 값 검증은 main의 validate.ts가 맡는다. */
+export interface FittingRoomApi {
+  getInitialData(): Promise<InitialData>;
+  openFolderDialog(): Promise<void>;
+  openRecent(dir: string): Promise<void>;
+  removeRecent(dir: string): Promise<void>;
+  retryOpen(): Promise<void>;
+  closeProject(): Promise<void>;
+  setSelecting(on: boolean): Promise<void>;
+  clearSelection(): Promise<void>;
+  setHighlight(scope: ApplyScope | null): Promise<void>;
+  applyStyle(input: { styleId: string; scope: ApplyScope }): Promise<void>;
+  undo(): Promise<void>;
+  redo(): Promise<void>;
+  reloadTarget(): Promise<void>;
+  setDevice(device: DeviceId): Promise<void>;
+  saveLayout(layout: LayoutSettings): Promise<void>;
+  /** 대상 화면이 놓일 자리. 자리가 없으면 null */
+  setTargetBounds(bounds: Rect | null): Promise<void>;
+  /** 대상 화면을 그림으로 찍어 돌려준다. 앱 대화상자를 위에 그릴 때 대신 보여 준다 */
+  captureTarget(): Promise<string | null>;
+  setTargetCovered(covered: boolean): Promise<void>;
+  focusTarget(): Promise<void>;
+  retryShutdown(): Promise<void>;
+  forceQuit(): Promise<void>;
+}
+
+export type ApiMethod = keyof FittingRoomApi;
+
+export const API_METHODS = [
+  "getInitialData",
+  "openFolderDialog",
+  "openRecent",
+  "removeRecent",
+  "retryOpen",
+  "closeProject",
+  "setSelecting",
+  "clearSelection",
+  "setHighlight",
+  "applyStyle",
+  "undo",
+  "redo",
+  "reloadTarget",
+  "setDevice",
+  "saveLayout",
+  "setTargetBounds",
+  "captureTarget",
+  "setTargetCovered",
+  "focusTarget",
+  "retryShutdown",
+  "forceQuit",
+] as const satisfies readonly ApiMethod[];
+
+export const channelOf = (method: ApiMethod): string => `fitting-room:${method}`;
+export const EVENT_CHANNEL = "fitting-room:event";
+
+export interface FittingRoomBridge extends FittingRoomApi {
+  onEvent(listener: (event: AppEvent) => void): () => void;
+}
