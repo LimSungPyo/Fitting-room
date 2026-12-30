@@ -23,7 +23,7 @@ function write(dir: string, files: Record<string, string>): void {
 }
 
 /** Next와 Vite 화면이 함께 든 모노레포. 개발 서버가 보는 맨 위 폴더와 프론트엔드 폴더가 다르다 */
-export async function createMonorepo(root: string): Promise<{ dir: string; next: string; vite: string; ports: { next: number; vite: number } }> {
+export async function createMonorepo(root: string, { install = true } = {}): Promise<{ dir: string; next: string; vite: string; ports: { next: number; vite: number } }> {
   const dir = join(root, "repo");
   const [next, vite] = [join(dir, "apps/next"), join(dir, "apps/vite")];
   const ports = { next: await freePort(), vite: await freePort() };
@@ -68,6 +68,6 @@ export function App() {
 }
 `,
   });
-  await promisify(execFile)("npm", ["install", "--no-audit", "--no-fund"], { cwd: dir });
+  if (install) await promisify(execFile)("npm", ["install", "--no-audit", "--no-fund"], { cwd: dir });
   return { dir, next, vite, ports };
 }

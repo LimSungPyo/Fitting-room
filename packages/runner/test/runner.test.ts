@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { connect } from "node:net";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRunner, type FittingRunner } from "../src/index";
@@ -71,9 +73,33 @@ describe("열기", () => {
   it("배포용으로 띄운 화면에는 연결하지 않고, 포트가 겹친 이유를 알린다", async () => {
     const stop = await startByHand("production");
     try {
-      await expect(runner.open(dir, recorder().options)).rejects.toThrow(/다른 프로그램이 쓰고/);
+      await expect(runner.open(dir, recorder().options)).rejects.toThrow(`${port}번 포트에 이 프로젝트가 떠 있지만 개발 모드가 아니라`);
     } finally {
       stop();
+    }
+  });
+
+  it("다른 프로그램이 포트를 쓰면 그 포트를 알린다", async () => {
+    const other = createServer((_, response) => response.end("다른 앱")).listen(port);
+    try {
+      await expect(runner.open(dir, recorder().options)).rejects.toThrow(`${port}번 포트를 다른 프로그램이 쓰고`);
+    } finally {
+      other.close();
+    }
+  });
+
+  it("막 켜지고 있는 서버는 새로 띄우지 않고 기다린다", async () => {
+    write(dir, { "slow.mjs": `import net from "node:net";
+const early = net.createServer((socket) => socket.destroy()).listen(${port});
+setTimeout(() => early.close(() => { process.argv = [process.argv[0], "next", "dev", "${port}"]; import("./next/index.js"); }), 3000);` });
+    const starting = spawn(process.execPath, ["slow.mjs"], { cwd: dir, stdio: "ignore", detached: true });
+    try {
+      await expect.poll(() => new Promise((resolve) => { const socket = connect(port, "localhost", () => { socket.destroy(); resolve(true); }).on("error", () => resolve(false)); })).toBe(true);
+      const { options, phases } = recorder();
+      expect(await runner.open(dir, options)).toMatchObject({ url: `http://localhost:${port}/`, attached: true });
+      expect(phases()).toEqual(["checking", "starting", "ready"]);
+    } finally {
+      process.kill(-starting.pid!, "SIGKILL");
     }
   });
 

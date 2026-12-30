@@ -36,6 +36,10 @@ interface Active {
 
 const TAIL_LINES = 40;
 
+/** 포트가 겹쳐 꺼진 개발 서버의 로그에서 그 포트를 찾는다 */
+const busyPortIn = (text: string) =>
+  /(?:EADDRINUSE|already in use)[^\n]*?:(\d{2,5})\b/i.exec(text)?.[1] ?? /port:? (\d{2,5})\b[^\n]*in use/i.exec(text)?.[1];
+
 export function createRunner(options: RunnerOptions = {}): FittingRunner {
   const dataDir = path.resolve(options.dataDir ?? path.join(os.homedir(), ".fitting-room"));
   const active = new Map<string, Active>();
@@ -121,12 +125,18 @@ export function createRunner(options: RunnerOptions = {}): FittingRunner {
 
     const env = await projectEnv(projectDir, (message) => log("stderr", message));
     signal.throwIfAborted();
-    const running = await findRunning(projectDir, env, signal);
+    const { frontend: running, explain } = await findRunning(projectDir, env, signal, () =>
+      phase(session, "starting", "이미 켜지고 있는 개발 서버를 기다립니다"),
+    );
     if (running) {
-      log("stdout", `이미 떠 있는 개발 서버에 연결합니다: ${running.url}`);
+      const { url, pathMappings, sure } = running;
+      log("stdout", `이미 떠 있는 개발 서버에 연결합니다: ${url}`);
       session.ready = true;
       phase(session, "ready");
-      return { id: session.id, projectDir, ...running, attached: true, notice: "이미 떠 있던 개발 서버에 연결했습니다. 닫아도 서버는 그대로 둡니다." };
+      const notice = sure
+        ? "이미 떠 있던 개발 서버에 연결했습니다. 닫아도 서버는 그대로 둡니다."
+        : `이미 떠 있던 ${url}에 연결했습니다. 이 프로젝트의 화면이 아니면 그 서버를 끄고 다시 열어 주세요.`;
+      return { id: session.id, projectDir, url, pathMappings, attached: true, notice };
     }
 
     const manager = await findPackageManager(projectDir);
@@ -155,9 +165,9 @@ export function createRunner(options: RunnerOptions = {}): FittingRunner {
 
     const candidates = async () => {
       if (exitCode !== undefined) {
-        const inUse = /EADDRINUSE|already in use/i.test(tail.join("\n"));
+        const taken = busyPortIn(tail.join("\n"));
         throw new RunnerError(
-          inUse ? "개발 서버가 쓸 포트를 다른 프로그램이 쓰고 있습니다. 그 프로그램을 끄고 다시 열어 주세요." : "개발 서버가 뜨지 못하고 꺼졌습니다. 로그를 확인해 주세요.",
+          taken ? explain(taken) : "개발 서버가 뜨지 못하고 꺼졌습니다. 로그를 확인해 주세요.",
           tail.join("\n"),
         );
       }

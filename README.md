@@ -27,7 +27,7 @@ pnpm --filter @fitting-room/desktop start
 - 백엔드와 DB는 띄우지 않는다. 필요하면 먼저 켜 둔다.
 - 폴더에서 Next.js, Vite, React Router, Create React App 화면을 찾아 `package.json`의 개발 스크립트를 실행한다. 여러 개면 고르게 한다.
 - 포트는 프로젝트가 정한 것을 쓴다. 다른 프로그램이 쓰고 있어 바뀌면 알려 준다.
-- 같은 폴더의 개발 서버가 이미 떠 있으면(Docker 포함) 연결만 하고, 닫아도 끄지 않는다.
+- 개발 서버가 이미 떠 있으면 그 포트에 연결만 하고, 닫아도 끄지 않는다. 터미널, IDE, Docker Compose 무엇으로 띄웠든 된다. Docker는 `volumes`로 소스를 연결한 컨테이너여야 고친 코드가 화면에 나온다.
 - 패키지는 미리 설치해 둔다. npm, pnpm, yarn, bun 중 무엇을 쓰는지는 lock 파일을 보고 알아낸다.
 - 닫으면 앱이 띄운 개발 서버만 끈다. 바꾼 코드는 그대로 둘지 되돌릴지 고른다.
 
@@ -48,5 +48,5 @@ Apple Silicon용이다. Apple 개발자 인증서로 서명하지 않아서, 내
 pnpm typecheck
 pnpm test
 pnpm --filter @fitting-room/desktop test:e2e   # 가짜 데이터로 앱 화면
-pnpm --filter @fitting-room/desktop test:real  # 가짜 없이 Next와 Vite. 패키지를 내려받는다
+pnpm --filter @fitting-room/desktop test:real  # 가짜 없이 Next와 Vite. 패키지를 내려받고, Docker가 켜져 있으면 컨테이너도 쓴다
 ```
