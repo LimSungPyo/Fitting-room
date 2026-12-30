@@ -1,14 +1,18 @@
+import { writeFile } from "node:fs/promises";
 import { basename } from "node:path";
 import type { ApplyScope, PickedElement, RunnerEvent, Session } from "@fitting-room/contract";
 import type {
   AppEvent,
   AppState,
+  CloseDecision,
+  CloseReason,
   LayoutSettings,
   DeviceId,
   LogLine,
   Notice,
   ProjectState,
 } from "../shared/ipc";
+import { createPatch, repositoryPrefix } from "./patch";
 import { remapPicked } from "./remap";
 import type { Picker, Services } from "./services";
 import type { SettingsStore } from "./settings-store";
@@ -27,6 +31,9 @@ export interface TargetPort {
   evaluate(code: string): Promise<unknown>;
 }
 
+/** 저장할 곳을 사용자에게 묻는다. 취소하면 null */
+export type AskSavePath = (defaultName: string) => Promise<string | null>;
+
 type StorePort = Pick<SettingsStore, "settings" | "recents" | "update" | "addRecent" | "removeRecent">;
 
 // 포커스된 요소의 가운데 좌표. 키보드로 요소를 고를 때 쓴다.
@@ -36,6 +43,8 @@ const FOCUSED_POINT = `(() => {
   const rect = element.getBoundingClientRect();
   return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
 })()`;
+
+const isAbort = (error: unknown): boolean => error instanceof Error && error.name === "AbortError";
 
 const messageOf = (error: unknown): string =>
   error instanceof Error && error.message ? error.message : "알 수 없는 오류가 났습니다.";
@@ -57,12 +66,16 @@ export class SessionController {
   readonly #target: TargetPort;
   readonly #store: StorePort;
   readonly #emit: (event: AppEvent) => void;
+  readonly #askSavePath: AskSavePath;
 
   #state: AppState;
   #session: Session | null = null;
   #picker: Picker | null = null;
   #opening: Promise<void> | null = null;
-  #cancelOpening = false;
+  #abort: AbortController | null = null;
+  #answerPrompt: ((decision: CloseDecision) => void) | null = null;
+  #confirming = false;
+  #savingPatch = false;
   #cleanup: Promise<void> = Promise.resolve();
   #editing: Promise<void> | null = null;
   #shuttingDown = false;
@@ -81,14 +94,17 @@ export class SessionController {
     target: TargetPort,
     store: StorePort,
     emit: (event: AppEvent) => void,
+    askSavePath: AskSavePath,
   ) {
     this.#services = services;
     this.#target = target;
     this.#store = store;
     this.#emit = emit;
+    this.#askSavePath = askSavePath;
     this.#state = {
       project: null,
       ...EMPTY_SESSION_STATE,
+      closePrompt: null,
       recents: store.recents,
       settings: store.settings,
       shutdown: null,
@@ -121,9 +137,10 @@ export class SessionController {
   async shutdown(): Promise<boolean> {
     this.#shuttingDown = true;
     if (this.#session || this.#opening) {
-      const message = this.#opening ? "시작하던 작업이 멈추는 대로 정리합니다." : null;
+      const message = this.#opening ? "시작하던 작업을 멈추고 정리하고 있습니다. 끝나면 앱이 꺼집니다." : null;
       this.#set({ shutdown: { status: "cleaning", message } });
     }
+    this.#abort?.abort();
     try {
       await this.#cleanup;
       await this.#opening;
@@ -142,9 +159,14 @@ export class SessionController {
       this.notify("info", "다른 프로젝트를 여는 중입니다. 끝난 뒤 다시 열어 주세요.");
       return;
     }
-    this.#cancelOpening = false;
-    this.#opening = this.#open(dir).finally(() => {
+    // 물을 것이 없으면 기다리지 않는다. 기다리는 틈에 온 취소나 종료를 놓치지 않기 위해서다.
+    if (this.#session) {
+      if (!(await this.confirmClose("open")) || this.#opening || this.#shuttingDown) return;
+    }
+    this.#abort = new AbortController();
+    this.#opening = this.#open(dir, this.#abort.signal).finally(() => {
       this.#opening = null;
+      this.#abort = null;
     });
     await this.#opening;
   }
@@ -156,12 +178,12 @@ export class SessionController {
 
   async closeProject(): Promise<void> {
     if (this.#opening) {
-      // 계약에는 여는 도중 멈추는 방법이 없어, 다 열린 뒤 곧바로 닫는다.
-      this.#cancelOpening = true;
-      this.#setProject({ message: "시작하던 작업이 멈추는 대로 정리합니다." });
+      this.#abort?.abort();
+      this.#setProject({ phase: "stopping", message: null });
       await this.#opening;
       return;
     }
+    if (!(await this.confirmClose("close")) || this.#opening || this.#shuttingDown) return;
     try {
       await this.#closeSession();
       this.#set({ project: null });
@@ -175,7 +197,7 @@ export class SessionController {
     this.#set({ recents: this.#store.recents });
   }
 
-  async #open(dir: string): Promise<void> {
+  async #open(dir: string, signal: AbortSignal): Promise<void> {
     try {
       await this.#closeSession();
     } catch (error) {
@@ -197,9 +219,12 @@ export class SessionController {
     });
     try {
       await this.#cleanup;
-      const session = await this.#services.runner.open(dir, (event) => this.#onRunnerEvent(event));
+      signal.throwIfAborted();
+      const onEvent = (event: RunnerEvent) => this.#onRunnerEvent(event, signal);
+      const session = await this.#services.runner.open(dir, onEvent, signal);
       this.#session = session;
-      if (this.#cancelOpening || this.#shuttingDown) {
+      if (signal.aborted) {
+        // 중단이 다 열린 순간과 겹치면 세션이 그대로 올 수 있다.
         await this.#closeSession();
         this.#set({ project: null });
         return;
@@ -223,8 +248,12 @@ export class SessionController {
         originalHasUncommittedChanges: session.originalHasUncommittedChanges,
       });
     } catch (error) {
-      if (this.#cancelOpening && !this.#session) this.#set({ project: null });
-      else this.#failProject(error);
+      if (signal.aborted && !this.#session) {
+        this.#set({ project: null });
+        if (!isAbort(error)) this.notify("error", `취소한 뒤 다 정리하지 못했습니다. ${messageOf(error)}`);
+        return;
+      }
+      this.#failProject(error);
     }
   }
 
@@ -245,13 +274,13 @@ export class SessionController {
     this.#session = null;
   }
 
-  #onRunnerEvent(event: RunnerEvent): void {
+  #onRunnerEvent(event: RunnerEvent, signal: AbortSignal): void {
     if (event.type === "log") {
       this.#addLog(event.stream, event.line);
       return;
     }
     // 준비 완료와 실패는 open()의 결과로 판단한다. 이벤트가 먼저 와도 화면을 바꾸지 않는다.
-    if (event.phase === "ready" || event.phase === "failed" || this.#cancelOpening) return;
+    if (event.phase === "ready" || event.phase === "failed" || signal.aborted) return;
     this.#setProject({ phase: event.phase, message: event.message ?? null });
   }
 
@@ -262,6 +291,71 @@ export class SessionController {
       failedPhase: phase,
       message: `${prefix} ${messageOf(error)}`.trim(),
     });
+  }
+
+  // ── 변경 보호 ───────────────────────────────────────
+  /** 되돌리지 않은 변경이 있으면 묻는다. 닫아도 되면 true */
+  async confirmClose(reason: CloseReason): Promise<boolean> {
+    if (this.#confirming) return false;
+    this.#confirming = true;
+    try {
+      await this.#editing;
+      const fileCount = await this.#countUnsaved();
+      if (fileCount === 0) return true;
+      await this.setSelecting(false);
+      const decision = await new Promise<CloseDecision>((resolve) => {
+        this.#answerPrompt = resolve;
+        this.#set({ closePrompt: { reason, fileCount, saving: false } });
+        this.#target.focusApp();
+      });
+      if (decision !== "save") return decision === "discard";
+      this.#set({ closePrompt: { reason, fileCount, saving: true } });
+      return await this.savePatch();
+    } finally {
+      this.#answerPrompt = null;
+      this.#confirming = false;
+      if (this.#state.closePrompt) this.#set({ closePrompt: null });
+    }
+  }
+
+  answerClosePrompt(decision: CloseDecision): void {
+    this.#answerPrompt?.(decision);
+    this.#answerPrompt = null;
+  }
+
+  /** 저장했으면 true. 저장 창을 취소하거나 실패하면 false */
+  async savePatch(): Promise<boolean> {
+    const session = this.#session;
+    const project = this.#state.project;
+    if (!session || project?.phase !== "ready" || this.#savingPatch) return false;
+    this.#savingPatch = true;
+    try {
+      await this.#editing;
+      const files = await this.#services.editor.changes(session.projectDir);
+      if (files.length === 0) throw new Error("저장할 변경이 없습니다.");
+      const patch = createPatch(files, await repositoryPrefix(session.originalDir));
+      const path = await this.#askSavePath(`${project.name}-fitting-room.patch`);
+      if (!path) return false;
+      await writeFile(path, patch);
+      this.notify("info", `패치를 저장했습니다. 원본 저장소의 맨 위 폴더에서 git apply로 적용하세요: ${path}`);
+      return true;
+    } catch (error) {
+      this.notify("error", `패치를 저장하지 못했습니다. ${messageOf(error)}`);
+      return false;
+    } finally {
+      this.#savingPatch = false;
+    }
+  }
+
+  async #countUnsaved(): Promise<number> {
+    const session = this.#session;
+    if (!session || this.#state.project?.phase !== "ready") return 0;
+    try {
+      return (await this.#services.editor.changes(session.projectDir)).length;
+    } catch {
+      // 비교하지 못했다고 묻지 않고 지우면 안 된다. 적용한 적이 있으면 변경이 있다고 본다.
+      return this.#state.changes.length || this.#undoDepth;
+    }
   }
 
   // ── 선택 ────────────────────────────────────────────

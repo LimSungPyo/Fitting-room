@@ -6,6 +6,10 @@ import { fakeStyles } from "./styles";
 export const BUTTON_FILE = "src/ui/button.tsx";
 export const PAGE_FILE = "app/page.tsx";
 
+// 실제 편집기는 이 설정으로 "@/ui/button"이 가리키는 파일을 찾는다.
+const TSCONFIG = `{ "compilerOptions": { "jsx": "preserve", "paths": { "@/*": ["./src/*"] } } }
+`;
+
 const BUTTON_SOURCE = `import type { ComponentProps } from "react";
 
 const VARIANT = {
@@ -41,6 +45,7 @@ export function createFakeProject(): string {
   const dir = mkdtempSync(join(tmpdir(), "fitting-room-fake-"));
   mkdirSync(join(dir, "src/ui"), { recursive: true });
   mkdirSync(join(dir, "app"), { recursive: true });
+  writeFileSync(join(dir, "tsconfig.json"), TSCONFIG);
   writeFileSync(join(dir, BUTTON_FILE), BUTTON_SOURCE);
   writeFileSync(join(dir, PAGE_FILE), PAGE_SOURCE);
   return dir;

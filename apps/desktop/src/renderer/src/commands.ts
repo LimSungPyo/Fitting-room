@@ -3,7 +3,7 @@ import { api } from "./api";
 import { DEVICE_LABEL } from "./lib/labels";
 import { panels } from "./lib/panels";
 import { focusNextRegion } from "./lib/regions";
-import { activeScope, setPaletteOpen, useStore } from "./store";
+import { activeScope, showOverlay, useStore } from "./store";
 
 export interface AppCommand {
   id: string;
@@ -37,7 +37,7 @@ const shortcutCommands: Record<CommandId, Omit<AppCommand, "id">> = {
     label: "명령 팔레트",
     keys: "Mod+Shift+P",
     enabled: always,
-    run: () => void setPaletteOpen(!useStore.getState().paletteOpen),
+    run: () => void showOverlay(useStore.getState().overlay ? null : "palette"),
   },
   "toggle-left": { label: "왼쪽 패널 보이기/숨기기", keys: "Mod+B", enabled: isReady, run: () => panels.toggle("left") },
   "toggle-bottom": { label: "아래 패널 보이기/숨기기", keys: "Mod+J", enabled: isReady, run: () => panels.toggle("bottom") },
@@ -65,6 +65,12 @@ export const commands: AppCommand[] = [
   { id: "show-changes", label: "코드 변경 보기", enabled: isReady, run: () => openTab("changes") },
   { id: "show-logs", label: "실행 로그 보기", enabled: isReady, run: () => openTab("logs") },
   {
+    id: "save-patch",
+    label: "패치 저장",
+    enabled: () => isReady() && app().changes.length > 0 && !app().busy,
+    run: () => void api.savePatch(),
+  },
+  {
     id: "highlight",
     label: "사용된 곳 표시 켜기/끄기",
     enabled: () => activeScope(useStore.getState()) !== null,
@@ -81,7 +87,7 @@ export const commands: AppCommand[] = [
 
 export function runCommand(id: CommandId): void {
   const command = shortcutCommands[id];
-  if (command.enabled() && !app().shutdown) command.run();
+  if (command.enabled() && !app().shutdown && !app().closePrompt) command.run();
 }
 
 export function keysLabel(keys: string, platform: string): string {

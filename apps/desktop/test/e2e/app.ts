@@ -25,6 +25,7 @@ export class TestApp {
       args: [APP_DIR, `--user-data-dir=${join(this.root, "user-data")}`],
       env: {
         ...(process.env as Record<string, string>),
+        FITTING_ROOM_FAKES: "all",
         FITTING_ROOM_FAKE_EVENTS: this.#events,
         FITTING_ROOM_FAKE_STEP_MS: "250",
         ...env,
@@ -45,6 +46,8 @@ export class TestApp {
   }
 
   createProject(name: string, compose = true): string {
+    // 저장소의 하위 폴더를 연 상황으로 만든다.
+    execFileSync("git", ["init", "-q", this.root]);
     const dir = join(this.root, name);
     mkdirSync(dir);
     if (compose) writeFileSync(join(dir, "compose.yml"), "services: {}\n");
@@ -56,6 +59,16 @@ export class TestApp {
     await this.electron.evaluate(({ dialog }, filePath) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] });
     }, dir);
+  }
+
+  async stubSaveDialog(path: string | null): Promise<void> {
+    await this.electron.evaluate(({ dialog }, filePath) => {
+      const stub = async (_window: unknown, options: Electron.SaveDialogOptions) => {
+        (globalThis as Record<string, unknown>)["savedDefaultPath"] = options.defaultPath;
+        return { canceled: filePath === null, filePath: filePath ?? "" };
+      };
+      dialog.showSaveDialog = stub as typeof dialog.showSaveDialog;
+    }, path);
   }
 
   async openProject(dir: string): Promise<void> {
@@ -141,7 +154,12 @@ export class TestApp {
   }
 
   async dispose(): Promise<void> {
-    await this.electron?.close().catch(() => undefined);
+    if (this.electron) {
+      const closing = this.electron.close().catch(() => undefined);
+      // 변경을 남긴 채 끝난 테스트는 앱이 닫기 전에 묻는다.
+      const discard = this.page.getByRole("button", { name: "저장하지 않고 닫기" }).click();
+      await Promise.all([closing, discard.catch(() => undefined)]);
+    }
     rmSync(this.root, { recursive: true, force: true });
   }
 }

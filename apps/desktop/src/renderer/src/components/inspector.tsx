@@ -218,11 +218,16 @@ function StyleList({ selection }: { selection: SelectionState }) {
             : `${KIND_LABEL[kind]}에 맞는 스타일이 아직 없습니다.`}
         </p>
       ) : (
-        <ul>
-          {matching.map((style) => (
-            <StyleRow key={style.id} style={style} sample={text.slice(0, 20) || "버튼"} scope={scope} />
-          ))}
-        </ul>
+        <>
+          {!scope && selection.analysis?.scopes.some((option) => option.available) && (
+            <p className="px-3 pb-2">위에서 적용 범위를 먼저 고르세요.</p>
+          )}
+          <ul>
+            {matching.map((style) => (
+              <StyleRow key={style.id} style={style} sample={text.slice(0, 20) || "버튼"} scope={scope} />
+            ))}
+          </ul>
+        </>
       )}
     </section>
   );

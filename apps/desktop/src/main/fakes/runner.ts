@@ -40,15 +40,23 @@ export function createFakeRunner(): Runner {
   const sessions = new Map<string, { server: Server; projectDir: string }>();
 
   return {
-    async open(dir, onEvent) {
+    async open(dir, onEvent, signal) {
       record("open");
+      const pause = async (ms: number) => {
+        await wait(ms, undefined, { signal }).catch(async (error: unknown) => {
+          // 실제 runner처럼 만든 것을 다 지운 뒤에 거절한다.
+          await wait(stepMs());
+          record("open:aborted");
+          throw error;
+        });
+      };
       const step = async (phase: SessionPhase, message: string, lines: RunnerEvent[] = []) => {
         onEvent({ type: "phase", phase, message });
         for (const line of lines) {
           onEvent(line);
-          await wait(stepMs() / (lines.length + 1));
+          await pause(stepMs() / (lines.length + 1));
         }
-        await wait(stepMs() / (lines.length + 1));
+        await pause(stepMs() / (lines.length + 1));
       };
       const log = (line: string, stream: "stdout" | "stderr" = "stdout"): RunnerEvent => ({ type: "log", stream, line });
 
@@ -70,12 +78,13 @@ export function createFakeRunner(): Runner {
         log("npm warn deprecated inflight@1.0.6", "stderr"),
         log("#6 DONE 0.4s"),
       ]);
-      const projectDir = createFakeProject();
+      let projectDir = "";
       const server = createServer((request, response) => {
         response.writeHead(request.url === "/" ? 200 : 404, { "content-type": "text/html; charset=utf-8" });
         response.end(request.url === "/" ? renderPage(projectDir) : "");
       });
       await step("starting", "화면이 응답하기를 기다립니다", [log("web-1  | ▲ Next.js"), log("web-1  | ✓ Ready in 812ms")]);
+      projectDir = createFakeProject();
       const port = await listen(server);
       const id = `fake-${port}`;
       sessions.set(id, { server, projectDir });

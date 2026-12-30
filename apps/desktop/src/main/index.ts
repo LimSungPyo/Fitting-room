@@ -94,7 +94,15 @@ function run(): void {
     onBlocked: (message) => controller.notify("error", message),
     onInput: (input) => onInput(input, "target"),
   });
-  const controller = new SessionController(services, target, store, emit);
+  const controller = new SessionController(services, target, store, emit, async (defaultPath) => {
+    const result = await dialog.showSaveDialog(window, {
+      title: "패치 저장",
+      buttonLabel: "저장",
+      defaultPath,
+      filters: [{ name: "패치", extensions: ["patch"] }],
+    });
+    return result.canceled ? null : result.filePath;
+  });
 
   window.webContents.on("before-input-event", (event, input) => {
     if (onInput(input, "app")) event.preventDefault();
@@ -106,6 +114,8 @@ function run(): void {
 
   const shutdown = async () => {
     if (quit === "cleaning" || quit === "done") return;
+    if (window.isMinimized()) window.restore();
+    if (!(await controller.confirmClose("quit"))) return;
     quit = "cleaning";
     target.setCovered(true);
     quit = (await controller.shutdown()) ? "done" : "failed";
@@ -139,6 +149,8 @@ function run(): void {
     applyStyle: ({ styleId, scope }) => controller.apply(styleId, scope),
     undo: () => controller.undo(),
     redo: () => controller.redo(),
+    savePatch: async () => void controller.savePatch(),
+    answerClosePrompt: async (decision) => controller.answerClosePrompt(decision),
     reloadTarget: async () => controller.reloadTarget(),
     setDevice: async (device) => {
       target.setDevice(device);
@@ -171,6 +183,10 @@ function run(): void {
     });
   }
 
+  // 화면이 죽으면 닫기 확인에 답할 수 없어 앱을 끌 수도 없다. 상태는 main에 있으니 다시 띄우면 이어진다.
+  window.webContents.on("render-process-gone", (_event, { reason }) => {
+    if (reason !== "clean-exit" && quit !== "done") window.webContents.reload();
+  });
   window.on("close", (event) => {
     if (quit === "done") return;
     event.preventDefault();

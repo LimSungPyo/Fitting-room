@@ -53,6 +53,9 @@ export interface SelectionState {
   error: string | null;
 }
 
+export type CloseReason = "close" | "open" | "quit";
+export type CloseDecision = "save" | "discard" | "cancel";
+
 export interface AppState {
   project: ProjectState | null;
   target: { loading: boolean; error: string | null };
@@ -65,6 +68,8 @@ export interface AppState {
   changes: FileChange[];
   canUndo: boolean;
   canRedo: boolean;
+  /** 되돌리지 않은 변경이 있어 닫아도 되는지 묻는 중 */
+  closePrompt: { reason: CloseReason; fileCount: number; saving: boolean } | null;
   recents: RecentProject[];
   settings: Settings;
   shutdown: { status: "cleaning" | "failed"; message: string | null } | null;
@@ -122,6 +127,8 @@ export interface FittingRoomApi {
   applyStyle(input: { styleId: string; scope: ApplyScope }): Promise<void>;
   undo(): Promise<void>;
   redo(): Promise<void>;
+  savePatch(): Promise<void>;
+  answerClosePrompt(decision: CloseDecision): Promise<void>;
   reloadTarget(): Promise<void>;
   setDevice(device: DeviceId): Promise<void>;
   saveLayout(layout: LayoutSettings): Promise<void>;
@@ -150,6 +157,8 @@ export const API_METHODS = [
   "applyStyle",
   "undo",
   "redo",
+  "savePatch",
+  "answerClosePrompt",
   "reloadTarget",
   "setDevice",
   "saveLayout",

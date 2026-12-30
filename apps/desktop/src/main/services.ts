@@ -6,7 +6,12 @@ import type {
   SourceLocation,
   StyleItem,
 } from "@fitting-room/contract";
+import { styles } from "@fitting-room/catalog";
+import { createEditor } from "@fitting-room/editor";
+import { app } from "electron";
 import { createFakeServices } from "./fakes";
+import { createFakePicker } from "./fakes/picker";
+import { createFakeRunner } from "./fakes/runner";
 
 export interface Picker {
   /** 사용자가 고를 때까지 기다린다. 취소하면 null */
@@ -31,7 +36,14 @@ export interface Services {
   createPicker(options: PickerOptions): Picker;
 }
 
-/** 실제 구현이 준비되면 이 함수만 바꾼다. 앱의 나머지는 이 파일의 타입만 안다. */
+/** 앱의 나머지는 이 파일의 타입만 안다. 실제 runner·picker가 준비되면 이 함수만 바꾼다. */
 export function createServices(): Services {
-  return createFakeServices();
+  // E2E 전용이다. 배포한 앱에서는 환경 변수로 가짜를 켤 수 없다.
+  if (!app.isPackaged && process.env["FITTING_ROOM_FAKES"] === "all") return createFakeServices();
+  return {
+    runner: createFakeRunner(),
+    createPicker: createFakePicker,
+    editor: createEditor(),
+    styles,
+  };
 }

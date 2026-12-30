@@ -63,3 +63,24 @@ test("명령 팔레트가 열리면 대상 화면이 비켜나고, 닫으면 돌
   await expect(page.locator('[data-region="target"] img')).toHaveCount(0);
   await app.screenshot("13-mobile");
 });
+
+test("닫기 확인은 '계속 작업'에 초점이 있고, Enter와 Esc 모두 닫지 않는다", async ({ app }) => {
+  await app.launch();
+  await app.openProject(app.createProject("shop"));
+  const { page } = app;
+  await app.pick("둘러보기");
+  await app.applyStyle("알약");
+  await expect(page.getByRole("button", { name: "패치 저장" })).toBeEnabled();
+
+  const prompt = page.getByRole("alertdialog", { name: "적용한 변경을 저장할까요?" });
+  for (const key of ["Enter", "Escape"]) {
+    await app.electron.evaluate(({ app: electronApp }) => electronApp.quit());
+    await expect(prompt.getByRole("button", { name: "계속 작업" })).toBeFocused();
+    expect((await app.targetView()).visible).toBe(false);
+    if (key === "Enter") await app.screenshot("15-close-prompt");
+    await page.keyboard.press(key);
+    await expect(prompt).toBeHidden();
+    await expect.poll(() => app.targetView().then((view) => view.visible)).toBe(true);
+  }
+  expect(app.events).toEqual(["cleanupLeftovers", "open"]);
+});

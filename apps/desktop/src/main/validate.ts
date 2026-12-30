@@ -28,6 +28,8 @@ export const inputSchemas = {
   applyStyle: z.strictObject({ styleId: z.string().min(1).max(200), scope }),
   undo: none,
   redo: none,
+  savePatch: none,
+  answerClosePrompt: z.enum(["save", "discard", "cancel"]),
   reloadTarget: none,
   setDevice: deviceSchema,
   saveLayout: layoutSchema,
