@@ -1,1 +1,17 @@
-{ "name": "@fitting-room/picker", "version": "0.0.0", "private": true, "type": "module", "exports": { ".": "./src/index.ts" }, "scripts": { "typecheck": "tsc -p .", "test": "vitest run --passWithNoTests" }, "dependencies": { "@fitting-room/contract": "workspace:*" } }
+{
+  "name": "@fitting-room/picker",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "test": "vitest run --exclude 'test/browser/**'",
+    "test:browser": "vitest run --dir test/browser"
+  },
+  "dependencies": {
+    "@fitting-room/contract": "workspace:*",
+    "@jridgewell/trace-mapping": "^0.3.31"
+  },
+  "devDependencies": { "playwright": "^1.66.1" }
+}

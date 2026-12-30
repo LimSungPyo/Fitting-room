@@ -1,0 +1,123 @@
+import { randomUUID } from "node:crypto";
+import type { PickedElement } from "@fitting-room/contract";
+import { classify } from "./kind";
+import { installPage, PAGE_GLOBAL, type PageApi } from "./page";
+import { createResolver } from "./resolver";
+import type { Picker, PickerOptions, PollResult, RawPick } from "./types";
+
+const POLL_MS = 60;
+const RELOAD_LIMIT_MS = 15_000;
+
+// esbuild의 keepNames가 함수 안에 넣는 __name 호출이 페이지에는 없다
+const INSTALL = `(() => { const __name = (value) => value; (${installPage.toString()})(${JSON.stringify(PAGE_GLOBAL)}); })()`;
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export function createPicker({ evaluate, url, pathMappings }: PickerOptions): Picker {
+  async function call<Name extends keyof PageApi>(
+    name: Name,
+    ...args: Parameters<PageApi[Name]>
+  ): Promise<Awaited<ReturnType<PageApi[Name]>>> {
+    const code = `(() => { ${INSTALL}; return window.${PAGE_GLOBAL}.${name}(...${JSON.stringify(args)}); })()`;
+    return (await evaluate(code)) as Awaited<ReturnType<PageApi[Name]>>;
+  }
+
+  const resolveStacks = createResolver({
+    url,
+    pathMappings,
+    readChunkLines: (requests) => call("chunkLines", requests).catch(() => []),
+  });
+
+  async function toPicked(raw: RawPick): Promise<PickedElement> {
+    const results = await resolveStacks(raw.hops.map((hop) => hop.stack));
+    const chain = raw.hops.flatMap(({ name }, index) => {
+      const result = results[index]!;
+      if (result.type === "library") return [];
+      return [{ name, location: result.type === "found" ? result.location : null }];
+    });
+    return {
+      tag: raw.tag,
+      text: raw.text,
+      className: raw.className,
+      rect: raw.rect,
+      ...classify(raw),
+      chain: chain.length > 0 ? chain : [{ name: raw.tag, location: null }],
+    };
+  }
+
+  let current: string | null = null;
+  let highlightTurn = 0;
+
+  async function waitForPick(id: string): Promise<RawPick | null> {
+    let failingSince: number | null = null;
+    while (current === id) {
+      let state: PollResult | null = null;
+      try {
+        state = await call("poll", id);
+        // 페이지가 새로 열리면 선택 모드가 사라지므로 다시 켠다
+        if (state.status === "missing") {
+          await call("ready");
+          if (current === id) await call("start", id);
+        }
+        failingSince = null;
+      } catch (error) {
+        failingSince ??= Date.now();
+        if (Date.now() - failingSince > RELOAD_LIMIT_MS) throw error;
+      }
+      if (state?.status === "picked") return state.picked;
+      if (state?.status === "cancelled") return null;
+      await wait(POLL_MS);
+    }
+    return null;
+  }
+
+  const picker: Picker = {
+    async install() {
+      await evaluate(INSTALL);
+    },
+    async pick() {
+      const id = randomUUID();
+      current = id;
+      try {
+        const raw = await waitForPick(id);
+        return raw && (await toPicked(raw));
+      } finally {
+        if (current === id) current = null;
+      }
+    },
+    async cancel() {
+      current = null;
+      await call("cancel");
+    },
+    async highlight(locations) {
+      const turn = ++highlightTurn;
+      await call("ready");
+      const { scanId, stacks } = await call("scan");
+      const found = await resolveStacks(stacks);
+      if (turn !== highlightTurn) return 0;
+      const ids = locations.flatMap((wanted) => {
+        const sameLine = found.flatMap((result, id) =>
+          result.type === "found" && result.location.file === wanted.file && result.location.line === wanted.line
+            ? [{ id, column: result.location.column }]
+            : [],
+        );
+        const exact = sameLine.filter((item) => item.column === wanted.column);
+        return (exact.length > 0 ? exact : sameLine).map((item) => item.id);
+      });
+      return call("show", scanId, ids);
+    },
+    async clearHighlight() {
+      highlightTurn++;
+      await call("clear");
+    },
+    async identify(point) {
+      await call("ready");
+      const raw = await call("identify", point);
+      return raw && toPicked(raw);
+    },
+  };
+
+  // 페이지가 아직 열리지 않았으면 다음 호출에서 넣는다
+  picker.install().catch(() => {});
+  return picker;
+}
