@@ -37,7 +37,8 @@ export type RunnerEvent =
   | { type: "log"; stream: "stdout" | "stderr"; line: string };
 
 export interface Runner {
-  open(dir: string, onEvent: (event: RunnerEvent) => void): Promise<Session>;
+  /** signal이 중단되면 하던 일을 멈추고, 만든 것을 모두 지운 뒤 AbortError로 거절한다 */
+  open(dir: string, onEvent: (event: RunnerEvent) => void, signal?: AbortSignal): Promise<Session>;
   /** 컨테이너·볼륨·네트워크·worktree를 지운다. 여러 번 불러도 안전하다 */
   close(sessionId: string): Promise<void>;
   /** 이전 비정상 종료로 남은 앱 소유 자원을 지우고 지운 것을 돌려준다 */
