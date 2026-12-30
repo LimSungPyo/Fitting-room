@@ -1,0 +1,491 @@
+import { basename } from "node:path";
+import type { ApplyScope, PickedElement, RunnerEvent, Session } from "@fitting-room/contract";
+import type {
+  AppEvent,
+  AppState,
+  LayoutSettings,
+  DeviceId,
+  LogLine,
+  Notice,
+  ProjectState,
+} from "../shared/ipc";
+import { remapPicked } from "./remap";
+import type { Picker, Services } from "./services";
+import type { SettingsStore } from "./settings-store";
+
+const MAX_LOG_LINES = 5000;
+const LOG_FLUSH_MS = 50;
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/** 대상 화면을 다루는 데 필요한 만큼만 뽑은 모양. 테스트에서는 Electron 없이 바꿔 끼운다. */
+export interface TargetPort {
+  load(url: string, sessionId: string): void;
+  unload(): void;
+  reload(): void;
+  focus(): void;
+  focusApp(): void;
+  evaluate(code: string): Promise<unknown>;
+}
+
+type StorePort = Pick<SettingsStore, "settings" | "recents" | "update" | "addRecent" | "removeRecent">;
+
+// 포커스된 요소의 가운데 좌표. 키보드로 요소를 고를 때 쓴다.
+const FOCUSED_POINT = `(() => {
+  const element = document.activeElement;
+  if (!element || element === document.body || element === document.documentElement) return null;
+  const rect = element.getBoundingClientRect();
+  return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+})()`;
+
+const messageOf = (error: unknown): string =>
+  error instanceof Error && error.message ? error.message : "알 수 없는 오류가 났습니다.";
+
+const EMPTY_SESSION_STATE = {
+  target: { loading: false, error: null },
+  selecting: false,
+  selection: null,
+  highlighting: false,
+  applied: null,
+  busy: null,
+  changes: [],
+  canUndo: false,
+  canRedo: false,
+} satisfies Partial<AppState>;
+
+export class SessionController {
+  readonly #services: Services;
+  readonly #target: TargetPort;
+  readonly #store: StorePort;
+  readonly #emit: (event: AppEvent) => void;
+
+  #state: AppState;
+  #session: Session | null = null;
+  #picker: Picker | null = null;
+  #opening: Promise<void> | null = null;
+  #cancelOpening = false;
+  #cleanup: Promise<void> = Promise.resolve();
+  #editing: Promise<void> | null = null;
+  #shuttingDown = false;
+  #undoDepth = 0;
+  #redoDepth = 0;
+  #pickToken = 0;
+  #analysisToken = 0;
+
+  #logs: LogLine[] = [];
+  #pendingLogs: LogLine[] = [];
+  #logTimer: ReturnType<typeof setTimeout> | null = null;
+  #nextId = 1;
+
+  constructor(
+    services: Services,
+    target: TargetPort,
+    store: StorePort,
+    emit: (event: AppEvent) => void,
+  ) {
+    this.#services = services;
+    this.#target = target;
+    this.#store = store;
+    this.#emit = emit;
+    this.#state = {
+      project: null,
+      ...EMPTY_SESSION_STATE,
+      recents: store.recents,
+      settings: store.settings,
+      shutdown: null,
+    };
+  }
+
+  get state(): AppState {
+    return this.#state;
+  }
+
+  get logs(): LogLine[] {
+    return this.#logs;
+  }
+
+  // ── 시작과 종료 ─────────────────────────────────────
+  start(): void {
+    this.#cleanup = this.#services.runner.cleanupLeftovers().then(
+      ({ removed }) => {
+        if (removed.length > 0) {
+          this.notify("info", `지난번에 남은 실행 환경 ${removed.length}개를 정리했습니다.`);
+        }
+      },
+      (error: unknown) => {
+        this.notify("error", `지난번에 남은 실행 환경을 정리하지 못했습니다. ${messageOf(error)}`);
+      },
+    );
+  }
+
+  /** 정리가 끝나면 true. 실패하면 이유를 상태에 남기고 false */
+  async shutdown(): Promise<boolean> {
+    this.#shuttingDown = true;
+    if (this.#session || this.#opening) {
+      const message = this.#opening ? "시작하던 작업이 멈추는 대로 정리합니다." : null;
+      this.#set({ shutdown: { status: "cleaning", message } });
+    }
+    try {
+      await this.#cleanup;
+      await this.#opening;
+      await this.#closeSession();
+      return true;
+    } catch (error) {
+      this.#set({ shutdown: { status: "failed", message: messageOf(error) } });
+      return false;
+    }
+  }
+
+  // ── 프로젝트 ────────────────────────────────────────
+  async open(dir: string): Promise<void> {
+    if (this.#shuttingDown) return;
+    if (this.#opening) {
+      this.notify("info", "다른 프로젝트를 여는 중입니다. 끝난 뒤 다시 열어 주세요.");
+      return;
+    }
+    this.#cancelOpening = false;
+    this.#opening = this.#open(dir).finally(() => {
+      this.#opening = null;
+    });
+    await this.#opening;
+  }
+
+  async retryOpen(): Promise<void> {
+    const project = this.#state.project;
+    if (project?.phase === "failed") await this.open(project.originalDir);
+  }
+
+  async closeProject(): Promise<void> {
+    if (this.#opening) {
+      // 계약에는 여는 도중 멈추는 방법이 없어, 다 열린 뒤 곧바로 닫는다.
+      this.#cancelOpening = true;
+      this.#setProject({ message: "시작하던 작업이 멈추는 대로 정리합니다." });
+      await this.#opening;
+      return;
+    }
+    try {
+      await this.#closeSession();
+      this.#set({ project: null });
+    } catch (error) {
+      this.#failProject(error, "정리하지 못했습니다.");
+    }
+  }
+
+  removeRecent(dir: string): void {
+    this.#store.removeRecent(dir);
+    this.#set({ recents: this.#store.recents });
+  }
+
+  async #open(dir: string): Promise<void> {
+    try {
+      await this.#closeSession();
+    } catch (error) {
+      this.#failProject(error, "이전 프로젝트를 정리하지 못했습니다.");
+      return;
+    }
+    this.#resetLogs();
+    this.#set({
+      ...EMPTY_SESSION_STATE,
+      project: {
+        name: basename(dir),
+        originalDir: dir,
+        phase: "checking",
+        failedPhase: null,
+        message: null,
+        url: null,
+        originalHasUncommittedChanges: false,
+      },
+    });
+    try {
+      await this.#cleanup;
+      const session = await this.#services.runner.open(dir, (event) => this.#onRunnerEvent(event));
+      this.#session = session;
+      if (this.#cancelOpening || this.#shuttingDown) {
+        await this.#closeSession();
+        this.#set({ project: null });
+        return;
+      }
+      const url = new URL(session.url);
+      if (!/^https?:$/.test(url.protocol) || !LOOPBACK_HOSTS.has(url.hostname)) {
+        throw new Error(`이 컴퓨터의 주소가 아니라서 열지 않았습니다: ${session.url}`);
+      }
+      this.#picker = this.#services.createPicker({
+        evaluate: (code) => this.#target.evaluate(code),
+        url: session.url,
+        pathMappings: session.pathMappings,
+      });
+      this.#store.addRecent(dir);
+      this.#target.load(session.url, session.id);
+      this.#set({ recents: this.#store.recents });
+      this.#setProject({
+        phase: "ready",
+        message: null,
+        url: session.url,
+        originalHasUncommittedChanges: session.originalHasUncommittedChanges,
+      });
+    } catch (error) {
+      if (this.#cancelOpening && !this.#session) this.#set({ project: null });
+      else this.#failProject(error);
+    }
+  }
+
+  async #closeSession(): Promise<void> {
+    await this.#editing;
+    const session = this.#session;
+    if (!session) return;
+    this.#pickToken += 1;
+    this.#analysisToken += 1;
+    this.#setProject({ phase: "stopping", message: null });
+    this.#target.unload();
+    this.#picker = null;
+    this.#undoDepth = 0;
+    this.#redoDepth = 0;
+    this.#set(EMPTY_SESSION_STATE);
+    await this.#services.runner.close(session.id);
+    // 실패하면 세션을 남겨 두어 다음 시도나 종료 때 다시 닫는다.
+    this.#session = null;
+  }
+
+  #onRunnerEvent(event: RunnerEvent): void {
+    if (event.type === "log") {
+      this.#addLog(event.stream, event.line);
+      return;
+    }
+    // 준비 완료와 실패는 open()의 결과로 판단한다. 이벤트가 먼저 와도 화면을 바꾸지 않는다.
+    if (event.phase === "ready" || event.phase === "failed" || this.#cancelOpening) return;
+    this.#setProject({ phase: event.phase, message: event.message ?? null });
+  }
+
+  #failProject(error: unknown, prefix = ""): void {
+    const phase = this.#state.project?.phase ?? "checking";
+    this.#setProject({
+      phase: "failed",
+      failedPhase: phase,
+      message: `${prefix} ${messageOf(error)}`.trim(),
+    });
+  }
+
+  // ── 선택 ────────────────────────────────────────────
+  async setSelecting(on: boolean): Promise<void> {
+    const picker = this.#picker;
+    if (!picker || on === this.#state.selecting) return;
+    const token = (this.#pickToken += 1);
+    if (!on) {
+      this.#set({ selecting: false });
+      await picker.cancel().catch(() => undefined);
+      return;
+    }
+    await this.setHighlight(null);
+    if (token !== this.#pickToken) return;
+    this.#set({ selecting: true });
+    this.#target.focus();
+    // 고를 때까지 끝나지 않으므로 기다리지 않는다. 기다리면 IPC 응답도 그만큼 늦어진다.
+    void picker.pick().then(
+      (picked) => {
+        if (token !== this.#pickToken) return;
+        this.#set({ selecting: false });
+        if (picked) void this.#select(picked);
+      },
+      (error: unknown) => {
+        if (token !== this.#pickToken) return;
+        this.#set({ selecting: false });
+        this.notify("error", `요소를 고르지 못했습니다. ${messageOf(error)}`);
+      },
+    );
+  }
+
+  /** 선택 모드에서 Enter를 누르면 마우스 대신 포커스된 요소를 고른다. */
+  async pickFocused(): Promise<void> {
+    const picker = this.#picker;
+    if (!picker || !this.#state.selecting) return;
+    const token = this.#pickToken;
+    try {
+      const point = (await this.#target.evaluate(FOCUSED_POINT)) as { x: number; y: number } | null;
+      const picked = point && (await picker.identify(point));
+      if (token !== this.#pickToken) return;
+      if (!picked) {
+        this.notify("info", "Tab으로 요소에 초점을 옮긴 뒤 Enter를 눌러 주세요.");
+        return;
+      }
+      await this.setSelecting(false);
+      await this.#select(picked);
+    } catch (error) {
+      this.notify("error", `요소를 고르지 못했습니다. ${messageOf(error)}`);
+    }
+  }
+
+  async clearSelection(): Promise<void> {
+    await this.setHighlight(null);
+    this.#analysisToken += 1;
+    this.#set({ selection: null, applied: null });
+  }
+
+  async setHighlight(scope: ApplyScope | null): Promise<void> {
+    const picker = this.#picker;
+    if (!picker || (scope === null && !this.#state.highlighting)) return;
+    const option = this.#state.selection?.analysis?.scopes.find((item) => item.scope === scope);
+    try {
+      if (option) await picker.highlight(option.usages);
+      else await picker.clearHighlight();
+      this.#set({ highlighting: Boolean(option) });
+    } catch (error) {
+      this.#set({ highlighting: false });
+      this.notify("error", `사용된 곳을 표시하지 못했습니다. ${messageOf(error)}`);
+    }
+  }
+
+  async #select(picked: PickedElement): Promise<void> {
+    this.#set({ selection: { picked, analysis: null, error: null }, applied: null });
+    this.#target.focusApp();
+    await this.#analyze();
+  }
+
+  async #analyze(): Promise<void> {
+    const session = this.#session;
+    const picked = this.#state.selection?.picked;
+    if (!session || !picked) return;
+    const token = (this.#analysisToken += 1);
+    try {
+      const analysis = await this.#services.editor.analyze(session.projectDir, picked);
+      if (token === this.#analysisToken) this.#set({ selection: { picked, analysis, error: null } });
+    } catch (error) {
+      if (token !== this.#analysisToken) return;
+      this.#set({ selection: { picked, analysis: null, error: messageOf(error) } });
+    }
+  }
+
+  // ── 편집 ────────────────────────────────────────────
+  async apply(styleId: string, scope: ApplyScope): Promise<void> {
+    const selection = this.#state.selection;
+    const option = selection?.analysis?.scopes.find((item) => item.scope === scope);
+    const style = this.#services.styles.find((item) => item.id === styleId);
+    if (!selection || !option) return;
+    if (!option.available || !style) {
+      this.notify("error", option.reason ?? "적용할 수 없는 스타일입니다.");
+      return;
+    }
+    await this.#edit("apply", async (session) => {
+      const { editor } = this.#services;
+      const result = await editor.apply(session.projectDir, selection.picked, styleId, scope);
+      this.#undoDepth += 1;
+      this.#redoDepth = 0;
+      this.#set({ applied: { styleId, scope } });
+      this.notify("info", `‘${style.name}’ 스타일을 적용했습니다. 파일 ${result.files.length}개`);
+      return result.files;
+    });
+  }
+
+  async undo(): Promise<void> {
+    if (!this.#state.canUndo) return;
+    await this.#edit("undo", async (session) => {
+      const result = await this.#services.editor.undo(session.projectDir);
+      this.#undoDepth = result ? this.#undoDepth - 1 : 0;
+      if (result) this.#redoDepth += 1;
+      this.#set({ applied: null });
+      this.notify("info", result ? "되돌렸습니다." : "되돌릴 변경이 없습니다.");
+      return result?.files ?? [];
+    });
+  }
+
+  async redo(): Promise<void> {
+    if (!this.#state.canRedo) return;
+    await this.#edit("redo", async (session) => {
+      const result = await this.#services.editor.redo(session.projectDir);
+      this.#redoDepth = result ? this.#redoDepth - 1 : 0;
+      if (result) this.#undoDepth += 1;
+      this.#set({ applied: null });
+      this.notify("info", result ? "다시 적용했습니다." : "다시 적용할 변경이 없습니다.");
+      return result?.files ?? [];
+    });
+  }
+
+  async #edit(
+    kind: NonNullable<AppState["busy"]>,
+    run: (session: Session) => Promise<AppState["changes"]>,
+  ): Promise<void> {
+    const session = this.#session;
+    if (!session || this.#editing || this.#state.project?.phase !== "ready") return;
+    this.#set({ busy: kind });
+    const work = async () => {
+      try {
+        await this.setHighlight(null);
+        const files = await run(session);
+        const { selection } = this.#state;
+        if (selection) {
+          // 진행 중이던 분석은 고치기 전 코드를 본 것이라 버린다.
+          this.#analysisToken += 1;
+          this.#set({ selection: { ...selection, picked: remapPicked(selection.picked, files) } });
+        }
+        this.#set({ changes: await this.#services.editor.changes(session.projectDir) });
+        await this.#analyze();
+      } catch (error) {
+        this.notify("error", messageOf(error));
+      }
+      this.#set({ busy: null, canUndo: this.#undoDepth > 0, canRedo: this.#redoDepth > 0 });
+    };
+    this.#editing = work().finally(() => {
+      this.#editing = null;
+    });
+    await this.#editing;
+  }
+
+  // ── 대상 화면 ───────────────────────────────────────
+  reloadTarget(): void {
+    if (this.#state.project?.phase === "ready") this.#target.reload();
+  }
+
+  onTargetState(target: AppState["target"]): void {
+    // 페이지가 새로 뜨면 넣어 둔 선택 스크립트도 사라진다.
+    if (target.loading) {
+      this.#pickToken += 1;
+      this.#set({ target, selecting: false, highlighting: false });
+    } else {
+      this.#set({ target });
+    }
+  }
+
+  // ── 설정 ────────────────────────────────────────────
+  setDevice(device: DeviceId): void {
+    this.#store.update({ device });
+    this.#set({ settings: this.#store.settings });
+  }
+
+  saveLayout(layout: LayoutSettings): void {
+    this.#store.update({ layout });
+    this.#set({ settings: this.#store.settings });
+  }
+
+  // ── 알림 ────────────────────────────────────────────
+  notify(tone: Notice["tone"], text: string): void {
+    this.#emit({ type: "notice", notice: { id: this.#nextId++, tone, text } });
+  }
+
+  #set(patch: Partial<AppState>): void {
+    this.#state = { ...this.#state, ...patch };
+    this.#emit({ type: "state", state: this.#state });
+  }
+
+  #setProject(patch: Partial<ProjectState>): void {
+    const { project } = this.#state;
+    if (project) this.#set({ project: { ...project, ...patch } });
+  }
+
+  #resetLogs(): void {
+    this.#logs = [];
+    this.#pendingLogs = [];
+    this.#emit({ type: "logs", lines: [], reset: true });
+  }
+
+  #addLog(stream: LogLine["stream"], line: string): void {
+    const entry = { id: this.#nextId++, stream, line };
+    this.#logs.push(entry);
+    if (this.#logs.length > MAX_LOG_LINES) this.#logs.splice(0, this.#logs.length - MAX_LOG_LINES);
+    this.#pendingLogs.push(entry);
+    // 빌드 로그는 한꺼번에 쏟아지므로 묶어서 보낸다.
+    this.#logTimer ??= setTimeout(() => {
+      this.#logTimer = null;
+      const lines = this.#pendingLogs;
+      this.#pendingLogs = [];
+      if (lines.length > 0) this.#emit({ type: "logs", lines, reset: false });
+    }, LOG_FLUSH_MS);
+  }
+}
