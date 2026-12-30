@@ -3,6 +3,7 @@ import type {
   ApplyScope,
   EditResult,
   PickedElement,
+  RunnerQuestion,
   SessionPhase,
   StyleItem,
 } from "@fitting-room/contract";
@@ -36,24 +37,28 @@ export interface RecentProject {
   missing: boolean;
 }
 
-/** 앱이 갑자기 꺼져 저장하지 못한 변경 */
+/** 앱이 갑자기 꺼져, 둘지 되돌릴지 고르지 못한 변경 */
 export interface RecoveryItem {
   id: string;
   name: string;
-  originalDir: string;
+  projectDir: string;
   savedAt: number;
   fileCount: number;
 }
 
 export interface ProjectState {
   name: string;
-  originalDir: string;
+  /** 연 폴더. 다 열리면 그 안에서 고른 프론트엔드 폴더가 된다 */
+  dir: string;
   phase: SessionPhase;
   /** 실패했을 때 어느 단계에서 멈췄는지 */
   failedPhase: SessionPhase | null;
   message: string | null;
   url: string | null;
-  originalHasUncommittedChanges: boolean;
+  /** 여는 도중 사용자에게 묻는 것 */
+  question: RunnerQuestion | null;
+  /** 다 열린 뒤 알려 줄 것 */
+  notice: string | null;
 }
 
 export interface SelectionState {
@@ -65,7 +70,7 @@ export interface SelectionState {
 }
 
 export type CloseReason = "close" | "open" | "quit";
-export type CloseDecision = "save" | "discard" | "cancel";
+export type CloseDecision = "keep" | "revert" | "cancel";
 
 export interface AppState {
   project: ProjectState | null;
@@ -81,7 +86,7 @@ export interface AppState {
   canUndo: boolean;
   canRedo: boolean;
   /** 되돌리지 않은 변경이 있어 닫아도 되는지 묻는 중 */
-  closePrompt: { reason: CloseReason; fileCount: number; saving: boolean } | null;
+  closePrompt: { reason: CloseReason; fileCount: number; reverting: boolean } | null;
   recents: RecentProject[];
   recoveries: RecoveryItem[];
   settings: Settings;
@@ -140,8 +145,10 @@ export interface FittingRoomApi {
   applyStyle(input: { styleId: string; scope: ApplyScope }): Promise<void>;
   undo(): Promise<void>;
   redo(): Promise<void>;
-  savePatch(): Promise<void>;
-  saveRecovery(id: string): Promise<void>;
+  /** 여는 도중의 질문에 답한다. null이면 그만 연다 */
+  answerQuestion(answer: string | null): Promise<void>;
+  revertRecovery(id: string): Promise<void>;
+  /** 바뀐 코드는 그대로 두고 알림만 지운다 */
   discardRecovery(id: string): Promise<void>;
   answerClosePrompt(decision: CloseDecision): Promise<void>;
   reloadTarget(): Promise<void>;
@@ -172,8 +179,8 @@ export const API_METHODS = [
   "applyStyle",
   "undo",
   "redo",
-  "savePatch",
-  "saveRecovery",
+  "answerQuestion",
+  "revertRecovery",
   "discardRecovery",
   "answerClosePrompt",
   "reloadTarget",

@@ -4,18 +4,24 @@ import { z } from "zod";
 import type { RecoveryItem } from "../shared/ipc";
 
 const fileSchema = z.object({
-  version: z.literal(1),
+  version: z.literal(2),
   name: z.string(),
-  originalDir: z.string(),
+  projectDir: z.string(),
   savedAt: z.number(),
-  fileCount: z.number(),
-  patch: z.string().min(1),
+  edits: z
+    .array(
+      z.object({
+        editId: z.string(),
+        files: z.array(z.object({ file: z.string(), before: z.string(), after: z.string() })),
+      }),
+    )
+    .min(1),
 });
 export type RecoveryData = Omit<z.infer<typeof fileSchema>, "version">;
 
 /**
- * 저장하지 않은 변경의 패치를 앱 데이터 폴더에 둔다.
- * 앱이 갑자기 꺼지면 다음 실행 때 작업용 사본이 지워지므로, 변경은 이 파일에만 남는다.
+ * 앱이 코드를 바꾼 기록을 앱 데이터 폴더에 둔다.
+ * 앱이 갑자기 꺼져도 다음 실행 때 앱이 바꾼 것만 되돌릴 수 있다.
  */
 export class RecoveryStore {
   readonly #dir: string;
@@ -30,7 +36,7 @@ export class RecoveryStore {
     const temporary = `${this.#file(id)}.tmp`;
     const file = openSync(temporary, "w", 0o600);
     try {
-      writeSync(file, JSON.stringify({ version: 1, ...data }));
+      writeSync(file, JSON.stringify({ version: 2, ...data }));
       fsyncSync(file);
     } finally {
       closeSync(file);
@@ -55,8 +61,9 @@ export class RecoveryStore {
       .flatMap((name) => {
         const id = name.slice(0, -".json".length);
         try {
-          const { patch: _patch, ...item } = this.read(id);
-          return [{ id, name: item.name, originalDir: item.originalDir, savedAt: item.savedAt, fileCount: item.fileCount }];
+          const { name, projectDir, savedAt, edits } = this.read(id);
+          const files = new Set(edits.flatMap((edit) => edit.files.map((change) => change.file)));
+          return [{ id, name, projectDir, savedAt, fileCount: files.size }];
         } catch (error) {
           console.warn(`복구 파일을 읽지 못했습니다: ${name}`, error);
           return [];

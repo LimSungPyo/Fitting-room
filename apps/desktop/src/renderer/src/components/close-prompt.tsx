@@ -32,32 +32,32 @@ export function ClosePrompt() {
   return (
     <AlertDialog open={open} onOpenChange={(next) => !next && void api.answerClosePrompt("cancel")}>
       <AlertDialogContent>
-        <AlertDialogTitle className="text-base font-semibold">적용한 변경을 저장할까요?</AlertDialogTitle>
+        <AlertDialogTitle className="text-base font-semibold">바꾼 코드를 그대로 둘까요?</AlertDialogTitle>
         <AlertDialogDescription className="mt-2 text-muted-foreground">
-          바뀐 파일 {prompt.fileCount}개는 앱이 만든 사본에만 있어서 {WHEN[prompt.reason]} 지워집니다. 패치 파일로
-          저장하면 나중에 원본에 적용할 수 있습니다.
+          프로젝트 파일 {prompt.fileCount}개가 바뀌어 있습니다. {WHEN[prompt.reason]} 되돌리기 기록이 사라집니다. 지금
+          되돌리면 앱이 바꾼 줄만 원래대로 돌아가고, 직접 고친 코드는 남습니다.
         </AlertDialogDescription>
         <div className="mt-5 flex flex-wrap justify-end gap-2">
           <Button
             variant="ghost"
             className="mr-auto -ml-2.5 text-destructive hover:text-destructive"
-            disabled={prompt.saving}
-            onClick={() => void api.answerClosePrompt("discard")}
+            disabled={prompt.reverting}
+            onClick={() => void api.answerClosePrompt("revert")}
           >
-            저장하지 않고 닫기
+            되돌리고 닫기
           </Button>
           <AlertDialogCancel asChild>
             {/* 마우스로 열어도 Enter가 어느 버튼에 걸리는지 보여야 한다. */}
             <Button
               variant="outline"
               className="focus:outline-2 focus:outline-offset-1 focus:outline-ring"
-              disabled={prompt.saving}
+              disabled={prompt.reverting}
             >
               계속 작업
             </Button>
           </AlertDialogCancel>
-          <Button disabled={prompt.saving} onClick={() => void api.answerClosePrompt("save")}>
-            패치 파일로 저장하고 닫기
+          <Button disabled={prompt.reverting} onClick={() => void api.answerClosePrompt("keep")}>
+            그대로 두고 닫기
           </Button>
         </div>
       </AlertDialogContent>

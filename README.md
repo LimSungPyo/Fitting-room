@@ -4,17 +4,17 @@
 
 - `apps/desktop` Electron 앱
 - `packages/contract` 패키지 사이의 공용 타입
-- `packages/runner` 별도 worktree와 Docker로 프로젝트 실행·정리
+- `packages/runner` 폴더에서 프론트엔드를 찾아 개발 서버 실행·정리
 - `packages/picker` 화면 요소 선택, 원본 코드 위치 찾기
 - `packages/editor` 코드 분석·수정·되돌리기
 - `packages/catalog` 스타일 모음
 - `examples/sample-shop` 시험용 프로젝트
 
-원본 폴더는 고치지 않는다. 모든 편집은 앱이 만든 worktree에서 한다.
+스타일을 적용하면 연 폴더의 코드가 바로 바뀐다. 되돌리기는 앱이 바꾼 줄만 되돌리고, 직접 고친 코드는 건드리지 않는다.
 
 ## 실행
 
-Node 24 이상, pnpm, Docker Desktop이 필요하다.
+Node 24 이상과 pnpm이 필요하다.
 
 ```bash
 pnpm install
@@ -22,24 +22,22 @@ pnpm --filter @fitting-room/desktop build
 pnpm --filter @fitting-room/desktop start
 ```
 
-앱에서 "폴더 열기"를 누르고 프로젝트 폴더를 고른다. 처음이면 `examples/sample-shop`으로 해 볼 수 있다. 처음 열 때는 이미지를 만드느라 1~2분쯤 걸린다.
+앱에서 "폴더 열기"를 누르고 프로젝트 폴더를 고른다. 처음이면 `examples/sample-shop`으로 해 볼 수 있다.
 
-열 수 있는 프로젝트의 조건:
+- 백엔드와 DB는 띄우지 않는다. 필요하면 먼저 켜 둔다.
+- 폴더에서 Next.js, Vite, React Router, Create React App 화면을 찾아 `package.json`의 개발 스크립트를 실행한다. 여러 개면 고르게 한다.
+- 포트는 프로젝트가 정한 것을 쓴다. 다른 프로그램이 쓰고 있어 바뀌면 알려 준다.
+- 같은 폴더의 개발 서버가 이미 떠 있으면(Docker 포함) 연결만 하고, 닫아도 끄지 않는다.
+- 패키지가 설치되어 있지 않으면 설치할지 먼저 묻는다.
+- 닫으면 앱이 띄운 개발 서버만 끈다. 바꾼 코드는 그대로 둘지 되돌릴지 고른다.
 
-- git 저장소이고 커밋이 하나 이상 있다. 마지막 커밋을 기준으로 연다.
-- Docker Compose로 개발 서버가 뜨고, 소스 폴더가 바인드 마운트되어 있다.
-- React 19와 Tailwind를 쓴다. 지금까지는 Next.js 샘플로만 확인했다.
-
-고친 내용은 "패치 저장"으로 내보내 원본 저장소에서 `git apply`로 적용한다.
-
-닫으면 컨테이너, 볼륨, 네트워크, 사본을 지운다. 이미지는 다음에 빨리 열려고 프로젝트마다 하나만 남긴다.
+React 19와 Tailwind를 쓰는 프로젝트여야 한다. Next.js와 Vite는 실제로 띄워 확인했고, macOS에서만 시험했다. 고른 프론트엔드 폴더 밖의 코드(모노레포의 공용 UI 패키지 등)는 고치지 못한다.
 
 ## 시험
 
 ```bash
 pnpm typecheck
 pnpm test
-pnpm --filter @fitting-room/desktop test:e2e         # 가짜 데이터로 앱 화면
-pnpm --filter @fitting-room/desktop test:next        # 실제 Next 화면
-pnpm --filter @fitting-room/desktop test:e2e:docker  # 전부 실제. 다른 Docker 빌드와 겹치지 않게 돌린다
+pnpm --filter @fitting-room/desktop test:e2e   # 가짜 데이터로 앱 화면
+pnpm --filter @fitting-room/desktop test:real  # 가짜 없이 Next와 Vite. 패키지를 내려받는다
 ```

@@ -101,15 +101,7 @@ function run(): void {
     onBlocked: (message) => controller.notify("error", message),
     onInput: (input) => onInput(input, "target"),
   });
-  const controller = new SessionController(services, target, store, recovery, emit, async (defaultPath) => {
-    const result = await dialog.showSaveDialog(window, {
-      title: "패치 저장",
-      buttonLabel: "저장",
-      defaultPath,
-      filters: [{ name: "패치", extensions: ["patch"] }],
-    });
-    return result.canceled ? null : result.filePath;
-  });
+  const controller = new SessionController(services, target, store, recovery, emit);
 
   window.webContents.on("before-input-event", (event, input) => {
     if (onInput(input, "app")) event.preventDefault();
@@ -167,8 +159,8 @@ function run(): void {
     applyStyle: ({ styleId, scope }) => controller.apply(styleId, scope),
     undo: () => controller.undo(),
     redo: () => controller.redo(),
-    savePatch: async () => void controller.savePatch(),
-    saveRecovery: async (id) => void controller.saveRecovery(id),
+    answerQuestion: async (answer) => controller.answerQuestion(answer),
+    revertRecovery: (id) => controller.revertRecovery(id),
     discardRecovery: async (id) => controller.discardRecovery(id),
     answerClosePrompt: async (decision) => controller.answerClosePrompt(decision),
     reloadTarget: async () => controller.reloadTarget(),

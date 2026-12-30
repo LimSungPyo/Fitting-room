@@ -74,9 +74,9 @@ test("닫기 확인은 '계속 작업'에 초점이 있고, Enter와 Esc 모두 
   const { page } = app;
   await app.pick("둘러보기");
   await app.applyStyle("알약");
-  await expect(page.getByRole("button", { name: "패치 저장" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "되돌리기" })).toBeEnabled();
 
-  const prompt = page.getByRole("alertdialog", { name: "적용한 변경을 저장할까요?" });
+  const prompt = page.getByRole("alertdialog", { name: "바꾼 코드를 그대로 둘까요?" });
   for (const key of ["Enter", "Escape"]) {
     await app.electron.evaluate(({ app: electronApp }) => electronApp.quit());
     await expect(prompt.getByRole("button", { name: "계속 작업" })).toBeFocused();

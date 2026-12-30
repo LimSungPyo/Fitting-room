@@ -1,8 +1,7 @@
 import { diffLines } from "diff";
 import type { FileChange } from "@shared/ipc";
-import { FileDown, Redo2, Undo2 } from "lucide-react";
+import { Redo2, Undo2 } from "lucide-react";
 import { lazy, Suspense, useMemo, useState } from "react";
-import { api } from "@/api";
 import { runCommand, shortcutOf } from "@/commands";
 import { cn } from "@/lib/utils";
 import { useStore } from "@/store";
@@ -88,16 +87,6 @@ export function BottomPanel() {
           <TabsTrigger value="logs">실행 로그</TabsTrigger>
         </TabsList>
         <div className="ml-auto flex gap-0.5">
-          <Button
-            variant="ghost"
-            className="h-6 text-xs"
-            disabled={changes.length === 0 || busy !== null}
-            title="바뀐 코드를 git apply로 적용할 수 있는 파일로 저장"
-            onClick={() => void api.savePatch()}
-          >
-            <FileDown />
-            패치 저장
-          </Button>
           <Button
             variant="ghost"
             className="h-6 text-xs"
