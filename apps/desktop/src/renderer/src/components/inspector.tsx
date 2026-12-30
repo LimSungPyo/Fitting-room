@@ -9,7 +9,7 @@ import { KIND_LABEL, locationLabel, scopeLabel } from "@/lib/labels";
 import { cn } from "@/lib/utils";
 import { activeScope, useStore } from "@/store";
 import { Shortcut } from "./shortcut";
-import { AskNote, StyleSearch, useFound } from "./style-search";
+import { AgentSwitch, AskNote, StyleSearch, useFound } from "./style-search";
 import { Button } from "./ui/button";
 import { RadioGroup, RadioGroupItem } from "./ui/radio-group";
 
@@ -217,9 +217,12 @@ function StyleList({ selection }: { selection: SelectionState }) {
   const found = useFound(matching, selection);
   return (
     <section>
-      <h3 className="px-3 pt-3 pb-1.5 text-xs font-semibold text-muted-foreground">
-        스타일{matching.length > 0 && ` ${found.length === matching.length ? "" : `${found.length}/`}${matching.length}개`}
-      </h3>
+      <div className="flex min-h-7 items-center justify-between px-3 pt-3 pb-2">
+        <h3 className="text-xs font-semibold text-muted-foreground">
+          스타일{matching.length > 0 && ` ${found.length === matching.length ? "" : `${found.length}/`}${matching.length}개`}
+        </h3>
+        {matching.length > 0 && <AgentSwitch />}
+      </div>
       {matching.length === 0 ? (
         <p className="px-3 pb-3 text-muted-foreground">
           {kind === "unknown"

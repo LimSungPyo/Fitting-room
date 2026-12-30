@@ -35,8 +35,9 @@ export class TestApp {
         FITTING_ROOM_DATA_DIR: join(this.root, "data"),
         FITTING_ROOM_FAKE_EVENTS: this.#events,
         FITTING_ROOM_FAKE_STEP_MS: "250",
-        // 시험하는 PC에 깔린 진짜 Claude를 부르지 않는다.
+        // 시험하는 PC에 깔린 진짜 에이전트를 부르지 않는다.
         FITTING_ROOM_CLAUDE: join(this.root, "claude"),
+        FITTING_ROOM_CODEX: join(this.root, "codex"),
         ...env,
       },
     });

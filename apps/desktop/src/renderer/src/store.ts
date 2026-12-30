@@ -1,14 +1,16 @@
 import type { ApplyScope, StyleItem } from "@fitting-room/contract";
+import { activeAgent, isAsking } from "@shared/agents";
+import type { AgentId } from "@shared/agents";
 import type { AppState, LogLine, Notice } from "@shared/ipc";
 import { NO_FILTER, type StyleFilter } from "@shared/style-filter";
 import { create } from "zustand";
 import { api } from "./api";
 
 const MAX_LOG_LINES = 5000;
-export type Overlay = "palette" | "close-prompt";
+export type Overlay = "palette" | "settings" | "close-prompt";
 export type BottomTab = "changes" | "logs";
 
-/** Claude에게 물어 받은 결과 */
+/** 에이전트에게 물어 받은 결과 */
 export type Ask = { request: string; selectionId: number } & ({ status: "asking" } | { status: "failed"; message: string } | { status: "done"; ids: string[]; reason: string });
 
 interface UiState {
@@ -21,6 +23,10 @@ interface UiState {
   scope: ApplyScope;
   filter: StyleFilter;
   ask: Ask | null;
+  /** 이 PC에 설치된 에이전트 */
+  agents: AgentId[];
+  /** 켜기 전에 무엇을 보내는지 알리는 중인지 */
+  explaining: boolean;
   bottomTab: BottomTab;
   overlay: Overlay | null;
   /** 대화상자가 떠 있는 동안 대상 화면 자리에 보여 줄 그림 */
@@ -37,6 +43,8 @@ export const useStore = create<UiState>(() => ({
   scope: "instance",
   filter: NO_FILTER,
   ask: null,
+  agents: [],
+  explaining: false,
   bottomTab: "changes",
   overlay: null,
   snapshot: null,
@@ -48,6 +56,14 @@ export function activeScope({ app, scope }: UiState): ApplyScope | null {
   const scopes = app.selection?.analysis?.scopes ?? [];
   return scopes.some((item) => item.scope === scope && item.available) ? scope : null;
 }
+
+export async function loadAgents(): Promise<void> {
+  useStore.setState({ agents: await api.findAgents().catch(() => []) });
+}
+
+export const currentAgent = ({ agents, app }: UiState) => activeAgent(agents, app.settings.assistant);
+/** 문장으로 찾는 모드인지 */
+export const isAskMode = (state: UiState) => isAsking(currentAgent(state), state.app.settings.assistant);
 
 export function appendLogs(lines: LogLine[], reset: boolean): void {
   useStore.setState((state) => ({

@@ -38,16 +38,14 @@ it("깨진 파일은 따로 두고 기본값으로 시작한다", () => {
   expect(existsSync(join(dir, "settings.json.broken"))).toBe(true);
 });
 
-it("예전 버전의 설정 파일은 Claude를 끈 채로 이어서 쓴다", () => {
-  const store = new SettingsStore(dir);
-  store.update({ device: "mobile", assistant: true });
+it.each([
+  ["0.2.0", undefined, { on: false, agent: null, agreed: [] }],
+  ["0.3.0에서 켠", true, { on: true, agent: null, agreed: ["claude"] }],
+  ["0.3.0에서 끈", false, { on: false, agent: null, agreed: [] }],
+])("%s 설정 파일을 이어서 쓴다", (_, before, after) => {
+  new SettingsStore(dir).update({ device: "mobile" });
   const file = join(dir, "settings.json");
   const saved = JSON.parse(readFileSync(file, "utf8"));
-  const drop = (value: Record<string, unknown>) => {
-    delete value["assistant"];
-    for (const inner of Object.values(value)) if (inner && typeof inner === "object") drop(inner as Record<string, unknown>);
-  };
-  drop(saved);
-  writeFileSync(file, JSON.stringify(saved));
-  expect(new SettingsStore(dir).settings).toMatchObject({ device: "mobile", assistant: false });
+  writeFileSync(file, JSON.stringify({ ...saved, settings: { ...saved.settings, assistant: before } }));
+  expect(new SettingsStore(dir).settings).toMatchObject({ device: "mobile", assistant: after });
 });

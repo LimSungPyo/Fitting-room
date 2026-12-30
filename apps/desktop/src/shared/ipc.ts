@@ -1,3 +1,4 @@
+import type { AgentId, AssistantSettings } from "./agents";
 import type {
   Analysis,
   ApplyScope,
@@ -27,8 +28,8 @@ export interface LayoutSettings {
 export interface Settings {
   device: DeviceId;
   layout: LayoutSettings;
-  /** 스타일을 찾을 때 이 PC의 Claude Code를 쓸지. 사용자가 켜야만 쓴다 */
-  assistant: boolean;
+  /** 스타일을 문장으로 찾을 때 쓸 에이전트. 사용자가 켜야만 쓴다 */
+  assistant: AssistantSettings;
 }
 
 /** message가 null이면 새로 묻거나 그만둬서 버린 답이다 */
@@ -148,10 +149,13 @@ export interface FittingRoomApi {
   clearSelection(): Promise<void>;
   setHighlight(scope: ApplyScope | null): Promise<void>;
   applyStyle(input: { styleId: string; scope: ApplyScope }): Promise<void>;
-  isAssistantAvailable(): Promise<boolean>;
-  setAssistant(on: boolean): Promise<void>;
-  /** 고른 요소에 맞는 스타일을 Claude에게 찾게 한다 */
-  askStyles(request: string): Promise<AskResult>;
+  /** 이 PC에 설치된 에이전트 */
+  findAgents(): Promise<AgentId[]>;
+  setAgent(agent: AgentId): Promise<void>;
+  /** 켜면 그 에이전트로 보내는 데 동의한 것으로 적는다 */
+  setAssistant(input: { agent: AgentId; on: boolean }): Promise<void>;
+  /** 고른 요소에 맞는 스타일을 에이전트에게 찾게 한다 */
+  askStyles(input: { agent: AgentId; request: string }): Promise<AskResult>;
   cancelAsk(): Promise<void>;
   undo(): Promise<void>;
   redo(): Promise<void>;
@@ -187,7 +191,8 @@ export const API_METHODS = [
   "clearSelection",
   "setHighlight",
   "applyStyle",
-  "isAssistantAvailable",
+  "findAgents",
+  "setAgent",
   "setAssistant",
   "askStyles",
   "cancelAsk",

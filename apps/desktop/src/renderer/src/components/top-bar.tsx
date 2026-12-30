@@ -7,6 +7,7 @@ import {
   PanelBottom,
   PanelLeft,
   RotateCw,
+  Settings,
   Smartphone,
   Tablet,
   X,
@@ -15,7 +16,7 @@ import { api } from "@/api";
 import { runCommand, shortcutOf } from "@/commands";
 import { DEVICE_LABEL, PHASE_LABEL } from "@/lib/labels";
 import { cn } from "@/lib/utils";
-import { useStore } from "@/store";
+import { showOverlay, useStore } from "@/store";
 import { useTargetArea } from "./target-area";
 import { Button } from "./ui/button";
 import { ToggleGroup, ToggleGroupItem } from "./ui/toggle-group";
@@ -143,6 +144,11 @@ export function TopBar() {
             </Button>
           </div>
         </>
+      )}
+      {!shutdown && (
+        <Button variant="ghost" size="icon" className={cn(ready ? "-ml-1.5" : "ml-auto")} aria-label="설정" title="설정" onClick={() => void showOverlay("settings")}>
+          <Settings />
+        </Button>
       )}
     </header>
   );
