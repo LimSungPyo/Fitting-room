@@ -19,7 +19,7 @@ interface UiState {
   overlay: Overlay | null;
   /** 대화상자가 떠 있는 동안 대상 화면 자리에 보여 줄 그림 */
   snapshot: string | null;
-  dismissedWarningFor: string | null;
+  dismissedNoticeFor: string | null;
 }
 
 export const useStore = create<UiState>(() => ({
@@ -32,7 +32,7 @@ export const useStore = create<UiState>(() => ({
   bottomTab: "changes",
   overlay: null,
   snapshot: null,
-  dismissedWarningFor: null,
+  dismissedNoticeFor: null,
 }));
 
 /** 고른 범위를 못 쓰면 null. 말없이 다른 범위로 바꾸면 뜻하지 않은 버튼까지 고칠 수 있다. */

@@ -13,7 +13,8 @@ export function StartScreen() {
         <RecoveryList />
         <h1 className="text-xl font-semibold">프로젝트 열기</h1>
         <p className="mt-1.5 text-muted-foreground">
-          Docker Compose로 띄우는 React 프로젝트 폴더를 고르세요. 원본은 그대로 두고 따로 만든 사본에서 실행합니다.
+          React 프로젝트 폴더를 고르면 개발 서버를 띄워 화면을 보여 줍니다. 백엔드가 필요하면 먼저 켜 두세요.
+          스타일을 적용하면 그 폴더의 코드가 바로 바뀝니다.
         </p>
         <Button size="lg" className="mt-5" onClick={() => void api.openFolderDialog()}>
           <FolderOpen />

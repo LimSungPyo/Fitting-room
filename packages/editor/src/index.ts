@@ -4,7 +4,7 @@ import { getStyle, styles } from "@fitting-room/catalog";
 import { sameSet, splitTokens, unique } from "./classes";
 import { applyEdits, type TextEdit } from "./edits";
 import { Refusal } from "./errors";
-import { History } from "./history";
+import { History, revertAll } from "./history";
 import { finalClasses, isDanger, planEdit, WHOLE, type Plan } from "./plan";
 import { Project, type ParseCache } from "./project";
 import { locate, Selector, type Selection } from "./system";
@@ -141,5 +141,12 @@ export function createEditor(): Editor {
     undo: (projectDir) => run(projectDir, (project, history) => history.undo(project)),
     redo: (projectDir) => run(projectDir, (project, history) => history.redo(project)),
     changes: (projectDir) => run(projectDir, (project, history) => history.changes(project)),
+    edits: (projectDir) => run(projectDir, (_project, history) => history.edits),
+    revert: (projectDir, edits) => run(projectDir, (project) => revertAll(project, edits)),
+    forget: (projectDir) =>
+      run(projectDir, (project) => {
+        histories.delete(project.root);
+        caches.delete(project.root);
+      }),
   };
 }

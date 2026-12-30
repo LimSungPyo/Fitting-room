@@ -1,73 +1,58 @@
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { exec } from "./exec";
+import { startedAt, treeOf } from "./processes";
 
-export interface SessionRecord {
+interface ProcessId {
+  pid: number;
+  /** pid는 재사용되므로 시작 시각까지 함께 비교한다 */
+  startedAt: string;
+}
+
+/** 앱이 띄운 개발 서버 하나. 앱이 갑자기 꺼지면 다음 실행 때 이것을 보고 끈다 */
+export interface ServerRecord {
   id: string;
-  projectName: string;
-  originalDir: string;
-  gitCommonDir: string;
-  /** 세션을 연 앱 프로세스. pid는 재사용되므로 시작 시각까지 함께 비교한다 */
-  owner: { pid: number; startedAt: string };
+  projectDir: string;
+  owner: ProcessId;
+  server: ProcessId;
 }
 
-/** 이 프로세스가 지금 쥐고 있는 세션. 같은 프로세스 안의 다른 Runner끼리도 서로의 세션을 지우지 않게 한다 */
-export const activeSessions = new Set<string>();
+const folder = (dataDir: string) => path.join(dataDir, "servers");
+const fileOf = (dataDir: string, id: string) => path.join(folder(dataDir), `${id}.json`);
 
-const RECORD = "session.json";
-export const SESSION_ID = /^[0-9a-f]{12}$/;
-
-export const sessionsDir = (dataDir: string) => path.join(dataDir, "sessions");
-export const sessionDir = (dataDir: string, id: string) => path.join(sessionsDir(dataDir), id);
-
-/** 살아 있는 프로세스의 시작 시각. 없으면 null */
-export async function processStartedAt(pid: number): Promise<string | null> {
-  try {
-    process.kill(pid, 0);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EPERM") return null;
-  }
-  if (process.platform === "win32") return "unknown";
-  const result = await exec("ps", ["-o", "lstart=", "-p", String(pid)]);
-  return result.stdout.trim() || null;
+export async function identify(pid: number): Promise<ProcessId> {
+  return { pid, startedAt: (await startedAt(pid)) ?? "" };
 }
 
-/** 자원을 만들기 전에 기록부터 남긴다. 기록이 없는 세션 폴더가 보이지 않도록 이름을 나중에 바꾼다 */
-export async function createRecord(dataDir: string, record: SessionRecord): Promise<void> {
-  const target = sessionDir(dataDir, record.id);
-  const temporary = `${target}.tmp`;
-  await mkdir(temporary, { recursive: true, mode: 0o700 });
-  await writeFile(path.join(temporary, RECORD), JSON.stringify(record, null, 2), { mode: 0o600 });
-  await rename(temporary, target);
+export async function saveRecord(dataDir: string, record: ServerRecord): Promise<void> {
+  await mkdir(folder(dataDir), { recursive: true, mode: 0o700 });
+  const file = fileOf(dataDir, record.id);
+  await writeFile(`${file}.tmp`, JSON.stringify(record), { mode: 0o600 });
+  await rename(`${file}.tmp`, file);
 }
 
-export async function readRecord(dataDir: string, id: string): Promise<SessionRecord | null> {
-  if (!SESSION_ID.test(id)) return null;
-  try {
-    const record = JSON.parse(await readFile(path.join(sessionDir(dataDir, id), RECORD), "utf8")) as SessionRecord;
-    const valid =
-      record.id === id &&
-      record.projectName === `fitting-room-${id}` &&
-      typeof record.gitCommonDir === "string" &&
-      typeof record.owner?.pid === "number";
-    return valid ? record : null;
-  } catch {
-    return null;
-  }
-}
+export const removeRecord = (dataDir: string, id: string) => rm(fileOf(dataDir, id), { force: true });
 
-export async function listRecords(dataDir: string): Promise<SessionRecord[]> {
-  const names = await readdir(sessionsDir(dataDir)).catch(() => [] as string[]);
-  const records = await Promise.all(names.map((name) => readRecord(dataDir, name)));
+export async function listRecords(dataDir: string): Promise<ServerRecord[]> {
+  const names = await readdir(folder(dataDir)).catch(() => [] as string[]);
+  const records = await Promise.all(
+    names.filter((name) => name.endsWith(".json")).map(async (name) => {
+      try {
+        const record = JSON.parse(await readFile(path.join(folder(dataDir), name), "utf8")) as ServerRecord;
+        const valid = `${record.id}.json` === name && record.owner.pid > 1 && record.server.pid > 1 && !!record.server.startedAt;
+        return valid ? record : null;
+      } catch {
+        return null;
+      }
+    }),
+  );
   return records.filter((record) => record !== null);
 }
 
-export const removeRecord = (dataDir: string, id: string) =>
-  rm(sessionDir(dataDir, id), { recursive: true, force: true, maxRetries: 3 });
+export const isAlive = async ({ pid, startedAt: expected }: ProcessId) => (await startedAt(pid)) === expected;
 
-export async function isAlive(record: SessionRecord): Promise<boolean> {
-  if (activeSessions.has(record.id)) return true;
-  if ((await processStartedAt(record.owner.pid)) !== record.owner.startedAt) return false;
-  // 이 프로세스가 열었지만 쥐고 있지 않으면 정리에 실패해 남은 것이다
-  return record.owner.pid !== process.pid;
+/** 남의 프로세스를 끄지 않도록 앱이 띄운 것이 맞을 때만 true */
+export async function isOurs({ pid, startedAt: expected }: ProcessId): Promise<boolean> {
+  const now = await startedAt(pid);
+  // 맨 위 프로세스가 죽어도 그룹이 남아 있는 동안에는 같은 번호가 다시 쓰이지 않는다
+  return now === null ? (await treeOf(pid)).length > 0 : now === expected;
 }

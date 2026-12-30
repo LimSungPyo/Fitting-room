@@ -61,19 +61,55 @@ describe("되돌리기", () => {
     expect(await editor.redo(shop.dir)).toBeNull();
   });
 
-  it("그사이 밖에서 바뀐 파일이 하나라도 있으면 아무것도 덮어쓰지 않는다", async () => {
+  it("그사이 사용자가 다른 줄을 고쳤으면 그 내용은 두고 앱이 바꾼 줄만 되돌린다", async () => {
+    // 앱으로 고치기 전부터 커밋하지 않은 변경이 있는 상황
+    swap(PAGE, "매일 아침 볶아", "매일 저녁 볶아");
+    const start = shop.read(PAGE);
     await editor.apply(shop.dir, secondary(), "neon", "instance");
-    shop.write(PAGE, shop.read(PAGE) + "// 밖에서 고침\n");
-    const now = shop.snapshot();
-    await expect(editor.undo(shop.dir)).rejects.toThrow(/app\/page\.tsx.*밖에서 바뀌어/);
-    expect(shop.snapshot()).toEqual(now);
+    swap(PAGE, "오늘의 원두", "내일의 원두");
+    shop.write(PAGE, `// 맨 위에 추가\n${shop.read(PAGE)}`);
+    const mine = (text: string) => `// 맨 위에 추가\n${text.replace("오늘의 원두", "내일의 원두")}`;
 
-    shop.write(PAGE, shop.read(PAGE).replace("// 밖에서 고침\n", ""));
+    const page = (await editor.changes(shop.dir)).find((change) => change.file === PAGE)!;
+    expect(page.before).toBe(mine(start));
+    expect(changedLines(page.before, page.after).added).toHaveLength(1);
+
+    const now = shop.snapshot();
     await editor.undo(shop.dir);
-    shop.write(BUTTON, shop.read(BUTTON) + "\n");
-    const later = shop.snapshot();
-    await expect(editor.redo(shop.dir)).rejects.toThrow(/밖에서 바뀌어/);
-    expect(shop.snapshot()).toEqual(later);
+    expect(shop.read(PAGE)).toBe(mine(start));
+    expect(await editor.changes(shop.dir)).toEqual([]);
+    await editor.redo(shop.dir);
+    expect(shop.snapshot()).toEqual(now);
+  });
+
+  it("앱이 바꾼 줄을 사용자가 다시 고쳤으면 다른 파일까지 아무것도 덮어쓰지 않는다", async () => {
+    await editor.apply(shop.dir, secondary(), "neon", "instance");
+    swap(PAGE, 'variant="neon"', 'variant="neon" disabled');
+    const now = shop.snapshot();
+    await expect(editor.undo(shop.dir)).rejects.toThrow(/app\/page\.tsx.*덮어쓰지 않았습니다/);
+    await expect(editor.revert(shop.dir, await editor.edits(shop.dir))).rejects.toThrow(/덮어쓰지 않았습니다/);
+    expect(shop.snapshot()).toEqual(now);
+    expect(await editor.changes(shop.dir)).toHaveLength(2);
+    swap(PAGE, 'variant="neon" disabled', 'variant="neon"');
+    expect(await editor.undo(shop.dir)).not.toBeNull();
+  });
+
+  it("저장해 둔 수정으로 새 편집기에서도 모두 되돌린다", async () => {
+    const start = shop.snapshot();
+    await editor.apply(shop.dir, secondary(), "neon", "instance");
+    await editor.apply(shop.dir, shop.pick(HOST, [PAGE, "<Button>주문하기"]), "clay", "all");
+    const saved = JSON.parse(JSON.stringify(await editor.edits(shop.dir)));
+    expect(saved).toHaveLength(2);
+
+    await editor.forget(shop.dir);
+    expect(await editor.changes(shop.dir)).toEqual([]);
+    expect(await editor.undo(shop.dir)).toBeNull();
+
+    const next = createEditor();
+    expect(await next.revert(shop.dir, saved)).toHaveLength(2);
+    expect(shop.snapshot()).toEqual(start);
+    // 이미 되돌린 뒤에 다시 불러도 그대로다
+    expect(await next.revert(shop.dir, saved)).toEqual([]);
   });
 
   it("이미 같은 모양이면 기록을 남기지 않는다", async () => {

@@ -1,5 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fakeStyles } from "./styles";
 
@@ -41,14 +40,14 @@ export default function HomePage() {
 }
 `;
 
-export function createFakeProject(): string {
-  const dir = mkdtempSync(join(process.env["FITTING_ROOM_FAKE_ROOT"] ?? tmpdir(), "fitting-room-fake-"));
+/** 연 폴더에 화면 코드가 없으면 채운다. 다시 열 때는 고쳐진 코드를 그대로 쓴다. */
+export function fillFakeProject(dir: string): void {
+  if (existsSync(join(dir, PAGE_FILE))) return;
   mkdirSync(join(dir, "src/ui"), { recursive: true });
   mkdirSync(join(dir, "app"), { recursive: true });
   writeFileSync(join(dir, "tsconfig.json"), TSCONFIG);
   writeFileSync(join(dir, BUTTON_FILE), BUTTON_SOURCE);
   writeFileSync(join(dir, PAGE_FILE), PAGE_SOURCE);
-  return dir;
 }
 
 export interface FakeButton {

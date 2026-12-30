@@ -129,6 +129,9 @@ importers:
       '@fitting-room/contract':
         specifier: workspace:*
         version: link:../contract
+      diff:
+        specifier: ^9.0.0
+        version: 9.0.0
       get-tsconfig:
         specifier: ^4.14.8
         version: 4.14.8

@@ -78,7 +78,7 @@ export function TopBar() {
         <span className="text-muted-foreground">Fitting Room</span>
       ) : (
         <>
-          <span className="max-w-60 truncate font-semibold" title={project.originalDir}>
+          <span className="max-w-60 truncate font-semibold" title={project.dir}>
             {project.name}
           </span>
           <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground">

@@ -3,7 +3,7 @@ import { expect, test } from "./app";
 const MOD = process.platform === "darwin" ? "meta" : "control";
 
 test("폴더 열기부터 스타일 적용, 되돌리기, 종료까지 이어진다", async ({ app }) => {
-  await app.launch({ FITTING_ROOM_FAKE_STEP_MS: "1200", FITTING_ROOM_FAKE_DIRTY: "1" });
+  await app.launch({ FITTING_ROOM_FAKE_STEP_MS: "1200", FITTING_ROOM_FAKE_NOTICE: "3000번 포트를 다른 프로그램이 쓰고 있어 3001번으로 열었습니다." });
   const { page, inspector } = app;
   expect(app.events).toEqual(["cleanupLeftovers"]);
   await expect(page.getByText("아직 연 프로젝트가 없습니다.")).toBeVisible();
@@ -12,13 +12,13 @@ test("폴더 열기부터 스타일 적용, 되돌리기, 종료까지 이어진
   await app.stubFolderDialog(app.createProject("coffee-shop"));
   await page.getByRole("button", { name: /^폴더 열기/ }).click();
   await expect(page.getByRole("heading", { name: "coffee-shop 여는 중" })).toBeVisible();
-  await expect(page.getByRole("listitem").filter({ hasText: "이미지 빌드" })).toContainText("진행 중");
-  await expect(page.getByText("RUN npm install")).toBeVisible();
+  await expect(page.getByRole("listitem").filter({ hasText: "개발 서버 시작" })).toContainText("진행 중");
+  await expect(page.getByText("▲ Next.js")).toBeVisible();
   await app.screenshot("02-opening");
 
   await expect(page.getByText("실행 중", { exact: true })).toBeVisible();
   await expect(page.getByText(/^http:\/\/localhost:46\d{3}$/)).toBeVisible();
-  await expect(page.getByText("원본에 커밋하지 않은 변경이 있습니다.")).toBeVisible();
+  await expect(page.getByText("3000번 포트를 다른 프로그램이")).toBeVisible();
   await expect.poll(() => app.targetView().then((view) => view.visible)).toBe(true);
   await expect.poll(() => app.inTarget("document.querySelector('h1')?.textContent").catch(() => "")).toBe("오늘의 원두");
   await app.screenshot("03-ready-empty");

@@ -5,10 +5,11 @@ import { PHASE_LABEL } from "@/lib/labels";
 import { cn } from "@/lib/utils";
 import { useStore } from "@/store";
 import { LogView } from "./log-view";
+import { OpenQuestion } from "./open-question";
 import { Shortcut } from "./shortcut";
 import { Button } from "./ui/button";
 
-const STEPS: SessionPhase[] = ["checking", "creating-worktree", "building", "starting"];
+const STEPS: SessionPhase[] = ["checking", "installing", "starting"];
 type StepStatus = "done" | "active" | "failed" | "waiting";
 
 const STEP_ICON = {
@@ -39,10 +40,10 @@ export function OpeningScreen() {
   return (
     <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col px-6 pt-10 pb-6">
       <h1 className="text-xl font-semibold">
-        {failed ? "프로젝트를 열지 못했습니다" : stopping ? "실행 환경을 정리하고 있습니다" : `${project.name} 여는 중`}
+        {failed ? "프로젝트를 열지 못했습니다" : stopping ? "개발 서버를 끄고 있습니다" : `${project.name} 여는 중`}
       </h1>
-      <p className="mt-1 truncate text-xs text-muted-foreground" title={project.originalDir}>
-        {project.originalDir}
+      <p className="mt-1 truncate text-xs text-muted-foreground" title={project.dir}>
+        {project.dir}
       </p>
 
       {failed && (
@@ -82,6 +83,8 @@ export function OpeningScreen() {
           })}
         </ol>
       )}
+
+      {project.question && <OpenQuestion question={project.question} />}
 
       <LogView className="mt-5 min-h-0 flex-1 rounded border" />
       {!failed && !stopping && (

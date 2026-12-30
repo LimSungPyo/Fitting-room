@@ -133,5 +133,17 @@ export function createFakeEditor(): Editor {
       const history = historyOf(dir);
       return difference(history.states[0]!, history.states[history.index]!);
     },
+    async edits(dir) {
+      const { states, index } = historyOf(dir);
+      return states.slice(0, index).map((state, step) => ({ editId: `edit-${step + 1}`, files: difference(state, states[step + 1]!) }));
+    },
+    async revert(dir, edits) {
+      const files = edits.toReversed().flatMap((edit) => edit.files);
+      for (const { file, before } of files) writeFileSync(join(dir, file), before);
+      return files;
+    },
+    async forget(dir) {
+      histories.delete(dir);
+    },
   };
 }

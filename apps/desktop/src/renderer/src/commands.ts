@@ -65,12 +65,6 @@ export const commands: AppCommand[] = [
   { id: "show-changes", label: "코드 변경 보기", enabled: isReady, run: () => openTab("changes") },
   { id: "show-logs", label: "실행 로그 보기", enabled: isReady, run: () => openTab("logs") },
   {
-    id: "save-patch",
-    label: "패치 저장",
-    enabled: () => isReady() && app().changes.length > 0 && !app().busy,
-    run: () => void api.savePatch(),
-  },
-  {
     id: "highlight",
     label: "사용된 곳 표시 켜기/끄기",
     enabled: () => activeScope(useStore.getState()) !== null,
