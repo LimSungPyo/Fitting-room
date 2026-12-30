@@ -154,6 +154,13 @@ importers:
       '@fitting-room/contract':
         specifier: workspace:*
         version: link:../contract
+      '@jridgewell/trace-mapping':
+        specifier: ^0.3.31
+        version: 0.3.31
+    devDependencies:
+      playwright:
+        specifier: ^1.66.1
+        version: 1.66.1
 
   packages/runner:
     dependencies:
