@@ -57,6 +57,8 @@ export interface ProjectState {
 }
 
 export interface SelectionState {
+  /** 새로 고를 때마다 바뀐다. 상태는 IPC로 복사돼 와서 객체를 견줘서는 새로 골랐는지 알 수 없다 */
+  id: number;
   picked: PickedElement;
   analysis: Analysis | null;
   error: string | null;

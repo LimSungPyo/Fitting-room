@@ -541,27 +541,28 @@ export class SessionController {
   }
 
   async #select(picked: PickedElement): Promise<void> {
-    this.#set({ selection: { picked, analysis: null, error: null }, applied: null });
+    this.#set({ selection: { id: this.#nextId++, picked, analysis: null, error: null }, applied: null });
     this.#target.focusApp();
     await this.#analyze();
   }
 
   async #analyze(): Promise<void> {
     const session = this.#session;
-    const picked = this.#state.selection?.picked;
-    if (!session || !picked) return;
+    const { selection } = this.#state;
+    if (!session || !selection) return;
+    const { id, picked } = selection;
     const token = (this.#analysisToken += 1);
     const known = locatedChain(picked);
     if (!known) {
-      this.#set({ selection: { picked, analysis: null, error: NOT_LOCATED } });
+      this.#set({ selection: { id, picked, analysis: null, error: NOT_LOCATED } });
       return;
     }
     try {
       const analysis = await this.#services.editor.analyze(session.projectDir, known);
-      if (token === this.#analysisToken) this.#set({ selection: { picked, analysis, error: null } });
+      if (token === this.#analysisToken) this.#set({ selection: { id, picked, analysis, error: null } });
     } catch (error) {
       if (token !== this.#analysisToken) return;
-      this.#set({ selection: { picked, analysis: null, error: `코드를 분석하지 못했습니다. ${messageOf(error)}` } });
+      this.#set({ selection: { id, picked, analysis: null, error: `코드를 분석하지 못했습니다. ${messageOf(error)}` } });
     }
   }
 

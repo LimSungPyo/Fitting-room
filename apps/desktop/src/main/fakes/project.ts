@@ -127,16 +127,15 @@ export function renderPage(projectDir: string): string {
   <a href="https://example.com/">원두 이야기</a>
 </main>
 <script>
-  // 실제 개발 서버의 자동 갱신을 흉내 낸다.
-  let last = null;
+  // 실제 개발 서버의 자동 갱신을 흉내 낸다. 첫 확인 전에 바뀐 것도 놓치지 않게 처음 그린 모양과 견준다.
+  let last = document.querySelector("main").outerHTML;
   setInterval(async () => {
     const html = await fetch("/").then((response) => response.text()).catch(() => null);
     if (!html) return;
-    if (last !== null && html !== last) {
-      const next = new DOMParser().parseFromString(html, "text/html");
-      document.querySelector("main").replaceWith(next.querySelector("main"));
-    }
-    last = html;
+    const next = new DOMParser().parseFromString(html, "text/html").querySelector("main");
+    if (next.outerHTML === last) return;
+    last = next.outerHTML;
+    document.querySelector("main").replaceWith(next);
   }, 250);
 </script>
 </body>

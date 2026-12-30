@@ -28,6 +28,10 @@ test("키보드만으로 열고, 고르고, 적용하고, 되돌린다", async (
   await expect(inspector.getByRole("button", { name: "잉크 외곽선 적용" })).toBeFocused();
   await page.keyboard.press("Enter");
   await expect.poll(() => app.inTarget("document.querySelectorAll('.rounded-none').length")).toBe(2);
+  // 화면이 먼저 바뀌고 적용 작업은 조금 뒤에 끝난다. 그 전의 되돌리기는 받지 않는다.
+  await expect(page.getByRole("button", { name: "되돌리기" })).toBeEnabled();
+  // 상태가 바뀔 때마다 패널 맨 위로 초점을 되돌리면 하던 자리를 잃는다.
+  await expect(inspector.getByRole("button", { name: "잉크 외곽선 적용" })).toBeFocused();
   await app.press("app", "z", [MOD]);
   await expect.poll(() => app.inTarget("document.querySelectorAll('.rounded-none').length")).toBe(0);
 
