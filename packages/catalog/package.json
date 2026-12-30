@@ -1,1 +1,22 @@
-{"name":"@fitting-room/catalog","version":"0.0.0","private":true,"type":"module","exports":{".":"./src/index.ts"},"scripts":{"typecheck":"tsc -p .","test":"vitest run --passWithNoTests"},"dependencies":{"@fitting-room/contract":"workspace:*"},"devDependencies":{"tailwind-merge":"^3.7.3","tailwindcss":"^4.3.5"}}
+{
+  "name": "@fitting-room/catalog",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "build:css": "node tools/build-css.ts",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@fitting-room/contract": "workspace:*"
+  },
+  "devDependencies": {
+    "postcss": "^8.5.35",
+    "tailwind-merge": "^3.7.3",
+    "tailwindcss": "^4.3.5"
+  }
+}

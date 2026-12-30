@@ -8,7 +8,7 @@
 - `packages/picker` 화면 요소 선택, 원본 코드 위치 찾기
 - `packages/editor` 코드 분석·수정·되돌리기
 - `packages/catalog` 스타일 모음
-- `examples/sample-shop` 시험용 프로젝트
+- `examples` 시험용 프로젝트. `sample-shop`은 Next와 Tailwind, `sample-vue`는 Vue와 일반 CSS
 
 스타일을 적용하면 연 폴더의 코드가 바로 바뀐다. 되돌리기는 앱이 바꾼 줄만 되돌리고, 직접 고친 코드는 건드리지 않는다.
 
@@ -31,7 +31,17 @@ pnpm --filter @fitting-room/desktop start
 - 패키지는 미리 설치해 둔다. npm, pnpm, yarn, bun 중 무엇을 쓰는지는 lock 파일을 보고 알아낸다.
 - 닫으면 앱이 띄운 개발 서버만 끈다. 바꾼 코드는 그대로 둘지 되돌릴지 고른다.
 
-React 19와 Tailwind를 쓰는 프로젝트여야 한다. Next.js와 Vite는 실제로 띄워 확인했고, macOS에서만 시험했다. 고른 프론트엔드 폴더 밖의 코드(모노레포의 공용 UI 패키지 등)는 고치지 못한다.
+React 19나 Vue 3를 쓰는 프로젝트여야 한다. 스타일을 어떻게 적을지는 프로젝트를 보고 정한다.
+
+| 프로젝트 | 적는 곳 |
+| --- | --- |
+| React + Tailwind | 원래처럼 클래스로 |
+| React, Tailwind 없음 | 그 컴포넌트가 쓰는 CSS·SCSS·Less 파일이나 CSS Modules. 없으면 `fitting-room.css`를 하나 만들어 연결 |
+| Vue | 그 `.vue` 파일의 `<style scoped>` |
+
+일반 CSS로 적은 것은 이름이 `fr-`로 시작하고, 다른 스타일로 바꾸거나 되돌리면 함께 지워진다. Nuxt, pug 템플릿, styled-components는 아직 고치지 못한다.
+
+Next.js와 Vite(React, Vue)는 실제로 띄워 확인했고, macOS에서만 시험했다. 고른 프론트엔드 폴더 밖의 코드(모노레포의 공용 UI 패키지 등)는 고치지 못한다.
 
 ## Mac 앱 만들기
 
@@ -45,8 +55,9 @@ Apple Silicon용이다. Apple 개발자 인증서로 서명하지 않아서, 내
 ## 시험
 
 ```bash
+pnpm --filter @fitting-room/catalog build:css  # 스타일을 고쳤을 때 일반 CSS를 다시 만든다
 pnpm typecheck
 pnpm test
 pnpm --filter @fitting-room/desktop test:e2e   # 가짜 데이터로 앱 화면
-pnpm --filter @fitting-room/desktop test:real  # 가짜 없이 Next와 Vite. 패키지를 내려받고, Docker가 켜져 있으면 컨테이너도 쓴다
+pnpm --filter @fitting-room/desktop test:real  # 가짜 없이 Next, Vite, Vue. 패키지를 내려받고, Docker가 켜져 있으면 컨테이너도 쓴다
 ```

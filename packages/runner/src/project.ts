@@ -39,12 +39,12 @@ async function readPackage(dir: string): Promise<PackageJson | null> {
   }
 }
 
-/** React 화면을 개발 서버로 띄우는 패키지가 아니면 null */
+/** React나 Vue 화면을 개발 서버로 띄우는 패키지가 아니면 null */
 export async function inspect(dir: string): Promise<Omit<Frontend, "path"> | null> {
   const manifest = await readPackage(dir);
   const scripts = manifest?.scripts ?? {};
   const dependencies = { ...manifest?.devDependencies, ...manifest?.dependencies };
-  if (!dependencies["react"] || dependencies["electron"]) return null;
+  if (!(dependencies["react"] || dependencies["vue"]) || dependencies["electron"]) return null;
   const names = [...new Set(["dev", "start", ...Object.keys(scripts)])];
   for (const framework of FRAMEWORKS) {
     if (!dependencies[framework.packageName]) continue;

@@ -5,9 +5,12 @@ import { sameSet, splitTokens, unique } from "./classes";
 import { applyEdits, type TextEdit } from "./edits";
 import { Refusal } from "./errors";
 import { History, revertAll } from "./history";
+import { dependencies, selectJsx } from "./jsx";
+import { analyzePlain, planPlain, type PlainSelection } from "./plain";
 import { finalClasses, isDanger, planEdit, WHOLE, type Plan } from "./plan";
 import { Project, type ParseCache } from "./project";
 import { locate, Selector, type Selection } from "./system";
+import { selectVue } from "./vue";
 
 const SCOPES: ApplyScope[] = ["instance", "variant", "all"];
 
@@ -72,9 +75,27 @@ function availability(project: Project, selection: Selection, scope: ApplyScope)
   }
 }
 
+/** 무엇을 쓰는지 적혀 있지 않은 폴더는 Tailwind를 쓴다고 본다 */
+function usesTailwind(project: Project): boolean {
+  const names = Object.keys(dependencies(project));
+  if (!names.includes("react")) return true;
+  if (names.some((name) => /^(@tailwindcss\/|tailwindcss$)/.test(name))) return true;
+  // 모노레포에서는 위 폴더에만 적혀 있기도 하다
+  return project.names().some((name) => name.endsWith(".css") && /@tailwind\s|@import\s+["']tailwindcss/.test(project.text(name) ?? ""));
+}
+
+/** Tailwind 클래스 대신 일반 CSS로 고칠 것이면 그 선택을 준다 */
+function selectPlain(project: Project, picked: PickedElement): PlainSelection | null {
+  const at = picked.chain.find(({ location }) => location)?.location;
+  if (at?.file.endsWith(".vue")) return selectVue(project, picked);
+  return usesTailwind(project) ? null : selectJsx(project, picked);
+}
+
 function analyze(project: Project, picked: PickedElement): Analysis {
   let selection: Selection;
   try {
+    const plain = selectPlain(project, picked);
+    if (plain) return analyzePlain(project, plain, styles[0]!);
     selection = new Selector(project).select(picked);
   } catch (error) {
     if (!(error instanceof Refusal)) throw error;
@@ -103,6 +124,8 @@ function analyze(project: Project, picked: PickedElement): Analysis {
 }
 
 function prepare(project: Project, picked: PickedElement, style: StyleItem, scope: ApplyScope): EditResult["files"] {
+  const plain = selectPlain(project, picked);
+  if (plain) return planPlain(project, plain, style, scope);
   const selection = new Selector(project).select(picked);
   const plan = planEdit(project, selection, style, scope);
   const files = applyEdits(plan.edits);

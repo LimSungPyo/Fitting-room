@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 /// <reference lib="dom.iterable" />
-import type { Point, RawPick, RawScan, PollResult, ChunkLine } from "./types";
+import type { Point, RawPick, RawScan, PollResult, ChunkLine, VueLevel } from "./types";
 
 export interface PageApi {
   start(id: string): void;
@@ -9,7 +9,7 @@ export interface PageApi {
   identify(point: Point): RawPick | null;
   /** 늦게 설치돼 다시 그리는 중이면 끝날 때까지 기다린다 */
   ready(): Promise<void>;
-  /** 화면의 모든 React 요소가 어떤 스택에서 만들어졌는지 모은다 */
+  /** 화면의 모든 요소가 어떤 스택에서 만들어졌는지 모은다 */
   scan(): RawScan;
   show(scanId: number, stackIds: number[]): number;
   clear(): void;
@@ -105,7 +105,164 @@ export function installPage(globalName: string): void {
     return known;
   };
 
+  // ── Vue 정보 읽기 ──────────────────────────────────
+  interface VueTree {
+    parents: Map<AnyRecord, { parent: AnyRecord; siblings: AnyRecord[] }>;
+    nodes: Map<Element, AnyRecord>;
+    /** 미리 만든 HTML 조각. 맨 위 노드마다 몇 번째인지 적는다 */
+    statics: Map<Node, { vnode: AnyRecord; index: number }>;
+  }
+  let vueTree: VueTree | null = null;
+  /** 화면이 바뀌면 달라지므로 한 번의 작업 동안만 쓴다 */
+  const forgetVue = () => {
+    vueTree = null;
+  };
+  const kindOf = (vnode: AnyRecord): string => {
+    const type = vnode.type;
+    if (typeof type === "string") return `e:${type}`;
+    const symbol = typeof type === "symbol" ? type.description : undefined;
+    if (symbol === undefined) return "x";
+    return symbol === "v-fgt" ? "f" : symbol === "v-txt" ? "t" : symbol === "v-stc" ? "s" : "c";
+  };
+  const staticNodes = (vnode: AnyRecord): Node[] => {
+    const nodes: Node[] = [];
+    for (let node: Node | null = vnode.el; node; node = node.nextSibling) {
+      nodes.push(node);
+      if (node === vnode.anchor) break;
+    }
+    return nodes;
+  };
+  const vueRoots = (): AnyRecord[] =>
+    [...document.querySelectorAll("*")].flatMap((element) => {
+      const root = (element as unknown as AnyRecord)._vnode;
+      return (element as unknown as AnyRecord).__vue_app__ && root ? [root] : [];
+    });
+  const readVue = (): VueTree => {
+    if (vueTree) return vueTree;
+    const tree: VueTree = { parents: new Map(), nodes: new Map(), statics: new Map() };
+    const queue: AnyRecord[] = vueRoots();
+    const add = (parent: AnyRecord, siblings: unknown[]) => {
+      const list = siblings.filter(isObject) as AnyRecord[];
+      for (const child of list) {
+        if (tree.parents.has(child)) continue;
+        tree.parents.set(child, { parent, siblings: list });
+        queue.push(child);
+      }
+    };
+    for (let vnode = queue.pop(); vnode; vnode = queue.pop()) {
+      if (kindOf(vnode) === "s") staticNodes(vnode).forEach((node, index) => tree.statics.set(node, { vnode: vnode!, index }));
+      if (typeof vnode.type === "string" && vnode.el) tree.nodes.set(vnode.el, vnode);
+      if (Array.isArray(vnode.children)) add(vnode, vnode.children);
+      if (vnode.component?.subTree) add(vnode, [vnode.component.subTree]);
+      if (vnode.suspense?.activeBranch) add(vnode, [vnode.suspense.activeBranch]);
+    }
+    vueTree = tree;
+    return tree;
+  };
+  const domCode = (node: Node): string =>
+    node instanceof Element ? `e:${node.localName}` : node.nodeType === Node.TEXT_NODE ? "t" : "c";
+
+  /** vnode에서 owner의 템플릿 맨 위까지, 층마다 형제들이 어떤 모양인지 적는다 */
+  const levelsOf = (start: AnyRecord, owner: AnyRecord, inStatic: Node | null): VueLevel[] | null => {
+    const { parents, statics } = readVue();
+    const isOwn = (vnode: AnyRecord) => !vnode.ctx || vnode.ctx === owner;
+    const levels: VueLevel[] = [];
+    let offset = 0;
+    if (inStatic) {
+      let node = inStatic;
+      while (!statics.has(node)) {
+        const parent = node.parentNode;
+        if (!parent) return null;
+        const list = [...parent.childNodes];
+        levels.unshift({ items: list.map(domCode), index: list.indexOf(node as ChildNode), key: null, slot: null });
+        node = parent;
+      }
+      offset = statics.get(node)!.index;
+    }
+    let current = start;
+    for (let count = 0; count < 500; count++) {
+      const isRoot = current === owner.subTree;
+      const link = parents.get(current);
+      if (!isRoot && !link) return null;
+      const siblings = isRoot ? [current] : link!.siblings.filter(isOwn);
+      const items: string[] = [];
+      let index = 0;
+      for (const sibling of siblings) {
+        if (sibling === current) index = items.length + offset;
+        if (kindOf(sibling) === "s") items.push(...staticNodes(sibling).map(domCode));
+        else items.push(kindOf(sibling));
+      }
+      offset = 0;
+      const parent = link?.parent;
+      const slot = !isRoot && parent && kindOf(parent) === "f" && !isOwn(parent) && typeof parent.key === "string" ? parent.key : null;
+      const key = typeof current.key === "string" || typeof current.key === "number" ? current.key : null;
+      levels.unshift(items.length > 60 ? { items: null, item: items[index]!, index, key, slot } : { items, index, key, slot });
+      if (isRoot) return levels;
+      let next: AnyRecord | undefined = parent;
+      while (next && !isOwn(next)) next = parents.get(next)?.parent;
+      if (!next) return null;
+      current = next;
+    }
+    return null;
+  };
+
+  /** 템플릿을 그린 컴포넌트. 미리 만들어 둔 노드에는 적혀 있지 않아 옆이나 위에서 찾는다 */
+  const vueOwner = (vnode: AnyRecord): AnyRecord | null => {
+    const { parents } = readVue();
+    for (let current: AnyRecord | undefined = vnode; current; ) {
+      if (current.ctx) return current.ctx;
+      const link = parents.get(current);
+      const near = link?.siblings.find((sibling) => sibling.ctx);
+      if (near) return near.ctx;
+      if (link?.parent.component?.subTree === current) return link.parent.component;
+      // slot의 내용을 누가 넘겼는지는 알 수 없다
+      if (link && kindOf(link.parent) === "f" && typeof link.parent.key === "string") return null;
+      current = link?.parent;
+    }
+    return null;
+  };
+  const vueName = (instance: AnyRecord): string => {
+    const { name, __name, __file } = instance.type ?? {};
+    return name || __name || /([^/\\]+)\.\w+$/.exec(__file ?? "")?.[1] || "Anonymous";
+  };
+
+  const vueHops = (element: Element): Hop[] => {
+    if (!(element as unknown as AnyRecord).__vueParentComponent && !document.querySelector("[data-v-app]")) return [];
+    const { nodes, statics } = readVue();
+    let vnode = nodes.get(element) ?? null;
+    let inStatic: Node | null = null;
+    if (!vnode) {
+      let node: Node | null = element;
+      while (node && !statics.has(node) && !nodes.has(node as Element)) node = node.parentNode;
+      vnode = (node && statics.get(node)?.vnode) ?? null;
+      inStatic = element;
+    }
+    if (!vnode) return [];
+    const encode = (at: AnyRecord, owner: AnyRecord | null, within: Node | null): string => {
+      const file = owner?.type?.__file;
+      if (!owner || !file || /[\\/]node_modules[\\/]/.test(file)) {
+        // 라이브러리가 그린 맨 바깥 요소만 사용자가 쓴 태그와 같은 것으로 본다
+        const outermost = !within && owner && owner.subTree?.el === element;
+        return `vue:${JSON.stringify(outermost || at !== vnode ? { library: true } : {})}`;
+      }
+      return `vue:${JSON.stringify({ file, levels: levelsOf(at, owner, within) ?? undefined })}`;
+    };
+    let instance = vueOwner(vnode);
+    const hops: Hop[] = [{ owner: vnode.el ?? vnode, name: element.localName, stack: encode(vnode, instance, inStatic) }];
+    while (instance?.vnode && hops.length < 60) {
+      const outer = instance.vnode.ctx ?? null;
+      if (!outer) {
+        hops.push({ owner: instance, name: vueName(instance), stack: 'vue:{"library":true}' });
+        break;
+      }
+      hops.push({ owner: instance, name: vueName(instance), stack: encode(instance.vnode, outer, null) });
+      instance = outer;
+    }
+    return hops;
+  };
+
   const hopsOf = (element: Element): Hop[] => {
+    if (!fiberOf(element)) return vueHops(element);
     const hops: Hop[] = [];
     const seen = new Set<object>();
     let node = fiberOf(element);
@@ -139,7 +296,7 @@ export function installPage(globalName: string): void {
 
   const parentWithFiber = (element: Element): Element | null => {
     let parent = element.parentElement;
-    while (parent && !fiberOf(parent)) parent = parent.parentElement;
+    while (parent && !fiberOf(parent) && !readVue().nodes.has(parent)) parent = parent.parentElement;
     return parent;
   };
 
@@ -157,6 +314,7 @@ export function installPage(globalName: string): void {
 
   const describe = (element: Element): RawPick => {
     flushWaiting();
+    forgetVue();
     const rect = element.getBoundingClientRect();
     const style = getComputedStyle(element);
     const hops = hopsOf(element);
@@ -266,6 +424,7 @@ export function installPage(globalName: string): void {
   };
 
   const labelText = (element: Element): string => {
+    forgetVue();
     const hops = hopsOf(element);
     const component = rootComponentsOf(element, hops)[0];
     const tag = element.tagName.toLowerCase();
@@ -407,6 +566,7 @@ export function installPage(globalName: string): void {
     },
     scan() {
       flushWaiting();
+      forgetVue();
       const ids = new Map<string, number>();
       const items: NonNullable<typeof scanned>["items"] = [];
       for (const element of document.querySelectorAll("body *")) {

@@ -107,7 +107,7 @@ export function createRunner(options: RunnerOptions = {}): FittingRunner {
     }
     if (!frontend) {
       throw new RunnerError(
-        "이 폴더에서 React 프론트엔드를 찾지 못했습니다. Next.js나 Vite를 실행하는 dev 스크립트가 package.json에 있는 폴더를 열어 주세요.",
+        "이 폴더에서 React나 Vue 프론트엔드를 찾지 못했습니다. Next.js나 Vite를 실행하는 dev 스크립트가 package.json에 있는 폴더를 열어 주세요.",
       );
     }
     signal.throwIfAborted();

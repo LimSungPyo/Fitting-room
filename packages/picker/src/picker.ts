@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto";
 import type { PickedElement } from "@fitting-room/contract";
 import { classify } from "./kind";
 import { installPage, PAGE_GLOBAL, type PageApi } from "./page";
-import { createResolver } from "./resolver";
+import { createResolver, type StackResult } from "./resolver";
 import type { Picker, PickerOptions, PollResult, RawPick } from "./types";
+import { resolveVue, VUE_PREFIX } from "./vue";
 
 const POLL_MS = 60;
 const RELOAD_LIMIT_MS = 15_000;
@@ -13,7 +14,7 @@ const INSTALL = `(() => { const __name = (value) => value; (${installPage.toStri
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export function createPicker({ evaluate, url, pathMappings }: PickerOptions): Picker {
+export function createPicker({ evaluate, url, pathMappings, readSource }: PickerOptions): Picker {
   async function call<Name extends keyof PageApi>(
     name: Name,
     ...args: Parameters<PageApi[Name]>
@@ -22,11 +23,26 @@ export function createPicker({ evaluate, url, pathMappings }: PickerOptions): Pi
     return (await evaluate(code)) as Awaited<ReturnType<PageApi[Name]>>;
   }
 
-  const resolveStacks = createResolver({
+  const resolveReact = createResolver({
     url,
     pathMappings,
     readChunkLines: (requests) => call("chunkLines", requests).catch(() => []),
   });
+
+  async function resolveStacks(stacks: string[]): Promise<StackResult[]> {
+    const isVue = (stack: string) => stack.startsWith(VUE_PREFIX);
+    const sources = new Map<string, Promise<string | null>>();
+    const read = (file: string) => {
+      if (!sources.has(file)) sources.set(file, readSource ? readSource(file) : Promise.resolve(null));
+      return sources.get(file)!;
+    };
+    const react = stacks.filter((stack) => !isVue(stack));
+    const [fromReact, fromVue] = await Promise.all([
+      react.length > 0 ? resolveReact(react) : [],
+      Promise.all(stacks.filter(isVue).map((stack) => resolveVue(stack, pathMappings, read))),
+    ]);
+    return stacks.map((stack) => (isVue(stack) ? fromVue : fromReact).shift()!);
+  }
 
   async function toPicked(raw: RawPick): Promise<PickedElement> {
     const results = await resolveStacks(raw.hops.map((hop) => hop.stack));

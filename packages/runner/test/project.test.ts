@@ -11,6 +11,7 @@ describe("프론트엔드 찾기", () => {
     ["Vite", { scripts: { dev: "vite --host" }, dependencies: react, devDependencies: { vite: "8" } }, "dev"],
     ["Vite", { scripts: { build: "vite build", start: "vite" }, dependencies: react, devDependencies: { vite: "8" } }, "start"],
     ["Next.js", { scripts: { dev: "turbo watch", "dev:web": "dotenv -- next dev", start: "next start" }, dependencies: { ...react, next: "16" } }, "dev:web"],
+    ["Vite", { scripts: { dev: "vite" }, dependencies: { vue: "3" }, devDependencies: { vite: "5" } }, "dev"],
     ["Create React App", { scripts: { start: "react-scripts start" }, dependencies: { ...react, "react-scripts": "5" } }, "start"],
   ])("%s: %j", async (framework, manifest, script) => {
     const dir = temporaryDir();
@@ -19,7 +20,7 @@ describe("프론트엔드 찾기", () => {
   });
 
   it.each([
-    ["React가 아님", { scripts: { dev: "vite" }, dependencies: { vue: "3", vite: "8" } }],
+    ["React도 Vue도 아님", { scripts: { dev: "vite" }, dependencies: { svelte: "5", vite: "8" } }],
     ["라이브러리 빌드", { scripts: { dev: "vite build --watch" }, dependencies: { ...react, vite: "8" } }],
     ["Electron 앱", { scripts: { dev: "electron-vite dev" }, dependencies: { ...react, vite: "8", electron: "45" } }],
     ["백엔드", { scripts: { dev: "nest start --watch" }, dependencies: { "@nestjs/core": "11" } }],

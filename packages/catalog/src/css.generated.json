@@ -1,0 +1,601 @@
+{
+ "mono": [
+  {
+   "state": "",
+   "css": {
+    "cursor": "pointer",
+    "border-radius": "6px",
+    "background-color": "#e7e5e4",
+    "padding-inline": "16px",
+    "padding-block": "8px",
+    "font-size": "14px",
+    "line-height": "1.4286",
+    "font-weight": "500",
+    "color": "#1c1917",
+    "transition-property": "color, background-color, border-color, outline-color, text-decoration-color, fill, stroke",
+    "transition-timing-function": "cubic-bezier(0.4, 0, 0.2, 1)",
+    "transition-duration": "150ms"
+   }
+  },
+  {
+   "state": ":hover",
+   "css": {
+    "background-color": "#d6d3d1"
+   }
+  },
+  {
+   "state": ":active",
+   "css": {
+    "background-color": "#a6a09b"
+   }
+  },
+  {
+   "state": ":focus-visible",
+   "css": {
+    "outline-style": "solid",
+    "outline-width": "2px",
+    "outline-offset": "2px",
+    "outline-color": "#1c1917"
+   }
+  },
+  {
+   "state": ":disabled",
+   "css": {
+    "pointer-events": "none",
+    "opacity": "50%"
+   }
+  },
+  {
+   "state": "",
+   "reducedMotion": true,
+   "css": {
+    "transition-property": "none"
+   }
+  }
+ ],
+ "hairline": [
+  {
+   "state": "",
+   "css": {
+    "cursor": "pointer",
+    "border-radius": "4px",
+    "border-style": "solid",
+    "border-width": "1px",
+    "border-color": "#1c1917",
+    "background-color": "transparent",
+    "padding-inline": "24px",
+    "padding-block": "10px",
+    "font-size": "14px",
+    "line-height": "1.4286",
+    "font-weight": "400",
+    "letter-spacing": "0.025em",
+    "color": "#1c1917",
+    "transition-property": "color, background-color, border-color, outline-color, text-decoration-color, fill, stroke",
+    "transition-timing-function": "cubic-bezier(0.4, 0, 0.2, 1)",
+    "transition-duration": "200ms"
+   }
+  },
+  {
+   "state": ":hover",
+   "css": {
+    "background-color": "#1c1917",
+    "color": "#fff"
+   }
+  },
+  {
+   "state": ":active",
+   "css": {
+    "background-color": "#44403b"
+   }
+  },
+  {
+   "state": ":focus-visible",
+   "css": {
+    "outline-style": "solid",
+    "outline-width": "2px",
+    "outline-offset": "4px",
+    "outline-color": "#1c1917"
+   }
+  },
+  {
+   "state": ":disabled",
+   "css": {
+    "pointer-events": "none",
+    "opacity": "50%"
+   }
+  },
+  {
+   "state": "",
+   "reducedMotion": true,
+   "css": {
+    "transition-property": "none"
+   }
+  }
+ ],
+ "frost": [
+  {
+   "state": "",
+   "css": {
+    "cursor": "pointer",
+    "border-radius": "16px",
+    "border-style": "solid",
+    "border-width": "1px",
+    "border-color": "#ffffff4d",
+    "background-color": "#1d293dbf",
+    "padding-inline": "24px",
+    "padding-block": "12px",
+    "font-size": "14px",
+    "line-height": "1.4286",
+    "font-weight": "500",
+    "color": "#fff",
+    "box-shadow": "inset 0 2px 4px #ffffff66, 0 10px 15px -3px #0000001a, 0 4px 6px -4px #0000001a",
+    "-webkit-backdrop-filter": "blur(12px)",
+    "backdrop-filter": "blur(12px)",
+    "transition-property": "color, background-color, border-color, outline-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, translate, scale, rotate, filter, -webkit-backdrop-filter, backdrop-filter, display, content-visibility, overlay, pointer-events",
+    "transition-timing-function": "cubic-bezier(0.4, 0, 0.2, 1)",
+    "transition-duration": "200ms"
+   }
+  },
+  {
+   "state": ":hover",
+   "css": {
+    "background-color": "#1d293dd9"
+   }
+  },
+  {
+   "state": ":active",
+   "css": {
+    "background-color": "#0f172bf2"
+   }
+  },
+  {
+   "state": ":focus-visible",
+   "css": {
+    "outline-style": "solid",
+    "outline-width": "2px",
+    "outline-offset": "2px",
+    "outline-color": "#45556c"
+   }
+  },
+  {
+   "state": ":disabled",
+   "css": {
+    "pointer-events": "none",
+    "opacity": "50%"
+   }
+  },
+  {
+   "state": "",
+   "reducedMotion": true,
+   "css": {
+    "transition-property": "none"
+   }
+  }
+ ],
+ "keycap": [
+  {
+   "state": "",
+   "css": {
+    "cursor": "pointer",
+    "border-radius": "12px",
+    "background-color": "#0069a8",
+    "padding-inline": "24px",
+    "padding-block": "12px",
+    "font-size": "16px",
+    "line-height": "1.5",
+    "font-weight": "700",
+    "color": "#fff",
+    "box-shadow": "0 6px 0 #0c4a6e",
+    "transition-property": "all",
+    "transition-timing-function": "cubic-bezier(0.4, 0, 0.2, 1)",
+    "transition-duration": "100ms"
+   }
+  },
+  {
+   "state": ":hover",
+   "css": {
+    "background-color": "#00598a"
+   }
+  },
+  {
+   "state": ":active",
+   "css": {
+    "box-shadow": "0 2px 0 #0c4a6e",
+    "translate": "0 4px"
+   }
+  },
+  {
+   "state": ":focus-visible",
+   "css": {
+    "outline-style": "solid",
+    "outline-width": "3px",
+    "outline-offset": "8px",
+    "outline-color": "#0069a8"
+   }
+  },
+  {
+   "state": ":disabled",
+   "css": {
+    "pointer-events": "none",
+    "opacity": "50%"
+   }
+  },
+  {
+   "state": "",
+   "reducedMotion": true,
+   "css": {
+    "transition-property": "none"
+   }
+  },
+  {
+   "state": ":active",
+   "reducedMotion": true,
+   "css": {
+    "translate": "none"
+   }
+  }
+ ],
+ "sunset": [
+  {
+   "state": "",
+   "css": {
+    "cursor": "pointer",
+    "border-radius": "8px",
+    "background-image": "linear-gradient(to right, #ca3500 0%, #c70036 100%)",
+    "padding-inline": "24px",
+    "padding-block": "12px",
+    "font-size": "14px",
+    "line-height": "1.4286",
+    "font-weight": "600",
+    "color": "#fff",
+    "box-shadow": "0 4px 6px -1px #c700364d, 0 2px 4px -2px #c700364d",
+    "transition-property": "color, background-color, border-color, outline-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, translate, scale, rotate, filter, -webkit-backdrop-filter, backdrop-filter, display, content-visibility, overlay, pointer-events",
+    "transition-timing-function": "cubic-bezier(0.4, 0, 0.2, 1)",
+    "transition-duration": "200ms"
+   }
+  },
+  {
+   "state": ":hover",
+   "css": {
+    "background-image": "linear-gradient(to right, #9f2d00 0%, #a50036 100%)",
+    "box-shadow": "0 10px 15px -3px #c700364d, 0 4px 6px -4px #c700364d"
+   }
+  },
+  {
+   "state": ":active",
+   "css": {
+    "background-image": "linear-gradient(to right, #7e2a0c 0%, #8b0836 100%)"
+   }
+  },
+  {
+   "state": ":focus-visible",
+   "css": {
+    "outline-style": "solid",
+    "outline-width": "2px",
+    "outline-offset": "2px",
+    "outline-color": "#c70036"
+   }
+  },
+  {
+   "state": ":disabled",
+   "css": {
+    "pointer-events": "none",
+    "opacity": "50%"
+   }
+  },
+  {
+   "state": "",
+   "reducedMotion": true,
+   "css": {
+    "transition-property": "none"
+   }
+  }
+ ],
+ "neon": [
+  {
+   "state": "",
+   "css": {
+    "cursor": "pointer",
+    "border-radius": "6px",
+    "border-style": "solid",
+    "border-width": "1px",
+    "border-color": "#9ae600",
+    "background-color": "#09090b",
+    "padding-inline": "24px",
+    "padding-block": "10px",
+    "font-family": "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+    "font-size": "14px",
+    "line-height": "1.4286",
+    "font-weight": "600",
+    "letter-spacing": "0.05em",
+    "color": "#bbf451",
+    "box-shadow": "0 0 14px #a3e63599",
+    "transition-property": "color, background-color, border-color, outline-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, translate, scale, rotate, filter, -webkit-backdrop-filter, backdrop-filter, display, content-visibility, overlay, pointer-events",
+    "transition-timing-function": "cubic-bezier(0.4, 0, 0.2, 1)",
+    "transition-duration": "200ms"
+   }
+  },
+  {
+   "state": ":hover",
+   "css": {
+    "background-color": "#bbf451",
+    "color": "#09090b",
+    "box-shadow": "0 0 28px #a3e635"
+   }
+  },
+  {
+   "state": ":active",
+   "css": {
+    "background-color": "#9ae600"
+   }
+  },
+  {
+   "state": ":focus-visible",
+   "css": {
+    "outline-style": "solid",
+    "outline-width": "2px",
+    "outline-offset": "4px",
+    "outline-color": "#5ea500"
+   }
+  },
+  {
+   "state": ":disabled",
+   "css": {
+    "pointer-events": "none",
+    "opacity": "50%"
+   }
+  },
+  {
+   "state": "",
+   "reducedMotion": true,
+   "css": {
+    "transition-property": "none"
+   }
+  }
+ ],
+ "brutal": [
+  {
+   "state": "",
+   "css": {
+    "cursor": "pointer",
+    "border-radius": "0",
+    "border-style": "solid",
+    "border-width": "3px",
+    "border-color": "#000",
+    "background-color": "#ffdf20",
+    "padding-inline": "24px",
+    "padding-block": "12px",
+    "font-size": "16px",
+    "line-height": "1.5",
+    "font-weight": "900",
+    "color": "#000",
+    "text-transform": "uppercase",
+    "box-shadow": "6px 6px 0 #000",
+    "transition-property": "all",
+    "transition-timing-function": "cubic-bezier(0.4, 0, 0.2, 1)",
+    "transition-duration": "100ms"
+   }
+  },
+  {
+   "state": ":hover",
+   "css": {
+    "box-shadow": "4px 4px 0 #000",
+    "translate": "2px 2px"
+   }
+  },
+  {
+   "state": ":active",
+   "css": {
+    "box-shadow": "none",
+    "translate": "6px 6px"
+   }
+  },
+  {
+   "state": ":focus-visible",
+   "css": {
+    "outline-style": "solid",
+    "outline-width": "3px",
+    "outline-offset": "3px",
+    "outline-color": "#1447e6"
+   }
+  },
+  {
+   "state": ":disabled",
+   "css": {
+    "pointer-events": "none",
+    "opacity": "50%"
+   }
+  },
+  {
+   "state": "",
+   "reducedMotion": true,
+   "css": {
+    "transition-property": "none"
+   }
+  },
+  {
+   "state": ":hover",
+   "reducedMotion": true,
+   "css": {
+    "translate": "none"
+   }
+  }
+ ],
+ "clay": [
+  {
+   "state": "",
+   "css": {
+    "cursor": "pointer",
+    "border-radius": "24px",
+    "background-color": "#f5f5f4",
+    "padding-inline": "28px",
+    "padding-block": "14px",
+    "font-size": "14px",
+    "line-height": "1.4286",
+    "font-weight": "600",
+    "color": "#44403b",
+    "box-shadow": "6px 6px 14px #c9c4be, -6px -6px 14px #ffffff",
+    "transition-property": "box-shadow",
+    "transition-timing-function": "cubic-bezier(0.4, 0, 0.2, 1)",
+    "transition-duration": "200ms"
+   }
+  },
+  {
+   "state": ":hover",
+   "css": {
+    "color": "#0c0a09",
+    "box-shadow": "3px 3px 8px #c9c4be, -3px -3px 8px #ffffff"
+   }
+  },
+  {
+   "state": ":active",
+   "css": {
+    "box-shadow": "inset 4px 4px 8px #c9c4be, inset -4px -4px 8px #ffffff"
+   }
+  },
+  {
+   "state": ":focus-visible",
+   "css": {
+    "outline-style": "solid",
+    "outline-width": "2px",
+    "outline-offset": "2px",
+    "outline-color": "#57534d"
+   }
+  },
+  {
+   "state": ":disabled",
+   "css": {
+    "pointer-events": "none",
+    "opacity": "50%"
+   }
+  },
+  {
+   "state": "",
+   "reducedMotion": true,
+   "css": {
+    "transition-property": "none"
+   }
+  }
+ ],
+ "capsule": [
+  {
+   "state": "",
+   "css": {
+    "cursor": "pointer",
+    "border-radius": "9999px",
+    "background-color": "#006045",
+    "padding-inline": "32px",
+    "padding-block": "12px",
+    "font-size": "14px",
+    "line-height": "1.4286",
+    "font-weight": "600",
+    "color": "#ecfdf5",
+    "transition-property": "color, background-color, border-color, outline-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, translate, scale, rotate, filter, -webkit-backdrop-filter, backdrop-filter, display, content-visibility, overlay, pointer-events",
+    "transition-timing-function": "cubic-bezier(0.4, 0, 0.2, 1)",
+    "transition-duration": "150ms"
+   }
+  },
+  {
+   "state": ":hover",
+   "css": {
+    "background-color": "#004f3b"
+   }
+  },
+  {
+   "state": ":active",
+   "css": {
+    "background-color": "#002c22",
+    "scale": "95% 95%"
+   }
+  },
+  {
+   "state": ":focus-visible",
+   "css": {
+    "outline-style": "solid",
+    "outline-width": "2px",
+    "outline-offset": "2px",
+    "outline-color": "#006045"
+   }
+  },
+  {
+   "state": ":disabled",
+   "css": {
+    "pointer-events": "none",
+    "opacity": "50%"
+   }
+  },
+  {
+   "state": "",
+   "reducedMotion": true,
+   "css": {
+    "transition-property": "none"
+   }
+  },
+  {
+   "state": ":active",
+   "reducedMotion": true,
+   "css": {
+    "scale": "none"
+   }
+  }
+ ],
+ "inkline": [
+  {
+   "state": "",
+   "css": {
+    "cursor": "pointer",
+    "border-radius": "0",
+    "background-color": "transparent",
+    "padding-inline": "4px",
+    "padding-block": "8px",
+    "font-size": "16px",
+    "line-height": "1.5",
+    "font-weight": "500",
+    "color": "#1c1917",
+    "text-decoration-line": "underline",
+    "text-decoration-color": "#fe9a00",
+    "text-decoration-thickness": "2px",
+    "text-underline-offset": "8px",
+    "transition-property": "all",
+    "transition-timing-function": "cubic-bezier(0.4, 0, 0.2, 1)",
+    "transition-duration": "150ms"
+   }
+  },
+  {
+   "state": ":hover",
+   "css": {
+    "color": "#973c00",
+    "text-decoration-thickness": "4px"
+   }
+  },
+  {
+   "state": ":active",
+   "css": {
+    "color": "#461901"
+   }
+  },
+  {
+   "state": ":focus-visible",
+   "css": {
+    "outline-style": "solid",
+    "outline-width": "2px",
+    "outline-offset": "2px",
+    "outline-color": "#bb4d00"
+   }
+  },
+  {
+   "state": ":disabled",
+   "css": {
+    "pointer-events": "none",
+    "opacity": "50%"
+   }
+  },
+  {
+   "state": "",
+   "reducedMotion": true,
+   "css": {
+    "transition-property": "none"
+   }
+  }
+ ]
+}

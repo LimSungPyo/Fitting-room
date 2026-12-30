@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { basename } from "node:path";
+import { readFile } from "node:fs/promises";
+import { basename, join } from "node:path";
 import type { ApplyScope, PickedElement, RunnerEvent, RunnerQuestion, Session } from "@fitting-room/contract";
 import type {
   AppEvent,
@@ -271,6 +272,7 @@ export class SessionController {
         evaluate: (code) => this.#target.evaluate(code),
         url: session.url,
         pathMappings: session.pathMappings,
+        readSource: (file) => readFile(join(session.projectDir, file), "utf8"),
       });
       // 여러 개 중에 고른 것이면 다음에는 그 폴더를 바로 연다
       this.#store.addRecent(session.projectDir);

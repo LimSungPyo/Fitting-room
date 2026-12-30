@@ -3,6 +3,7 @@ import path from "node:path";
 import { parse } from "@babel/parser";
 import { createPathsMatcher, getTsconfig } from "get-tsconfig";
 import { Refusal } from "./errors";
+import { scriptOnly } from "./sfc";
 
 /** Babel 노드. 필요한 필드만 그때그때 읽으므로 느슨하게 둔다 */
 export type Node = { type: string; start: number; end: number } & Record<string, any>;
@@ -131,9 +132,19 @@ export class Project {
     return segments.includes("node_modules") ? null : segments.join("/");
   }
 
+  /** 새 파일을 만들어도 되는, 프로젝트 안의 폴더에 있는 이름인지 */
+  isPlace(file: string): boolean {
+    try {
+      const dir = path.relative(this.root, realpathSync(path.dirname(path.resolve(this.root, file))));
+      return !dir.startsWith("..") && !path.isAbsolute(dir) && !dir.split(path.sep).includes("node_modules");
+    } catch {
+      return false;
+    }
+  }
+
   file(file: string): SourceFile | null {
     const relative = this.inside(file);
-    if (!relative || !EXTENSIONS.includes(path.extname(relative))) return null;
+    if (!relative || ![...EXTENSIONS, ".vue"].includes(path.extname(relative))) return null;
     const known = this.files.get(relative);
     if (known !== undefined) return known;
     let parsed: SourceFile | null = null;
@@ -143,7 +154,7 @@ export class Project {
     if (cached?.text === text) parsed = cached;
     else {
       try {
-        parsed = parseSource(relative, text);
+        parsed = relative.endsWith(".vue") ? { ...parseSource(`${relative}.ts`, scriptOnly(text)), path: relative, text } : parseSource(relative, text);
         if (replaced === undefined) this.cache.set(relative, parsed);
       } catch {
         parsed = null;
@@ -153,8 +164,16 @@ export class Project {
     return parsed;
   }
 
-  /** 프로젝트의 모든 소스. 심볼릭 링크와 숨김 폴더는 따라가지 않는다 */
-  all(): SourceFile[] {
+  /** 스타일 파일처럼 코드가 아닌 파일의 지금 내용 */
+  text(file: string): string | null {
+    const replaced = this.overlay.get(file);
+    if (replaced !== undefined) return replaced;
+    const relative = this.inside(file);
+    return relative && readFileSync(path.join(this.root, relative), "utf8");
+  }
+
+  /** 프로젝트의 모든 파일 이름. 심볼릭 링크와 숨김 폴더는 따라가지 않는다 */
+  names(): string[] {
     if (!this.list) {
       const found: string[] = [];
       const walk = (dir: string) => {
@@ -162,23 +181,40 @@ export class Project {
           const child = dir ? `${dir}/${entry.name}` : entry.name;
           if (entry.isDirectory()) {
             if (!entry.name.startsWith(".") && !SKIP_DIRS.has(entry.name)) walk(child);
-          } else if (entry.isFile() && EXTENSIONS.includes(path.extname(entry.name)) && !entry.name.endsWith(".d.ts")) {
-            found.push(child);
-          }
+          } else if (entry.isFile()) found.push(child);
         }
       };
       walk("");
       this.list = found.sort();
     }
-    return this.list.flatMap((file) => this.file(file) ?? []);
+    return this.list;
+  }
+
+  /** 프로젝트의 모든 JS·TS 소스 */
+  all(): SourceFile[] {
+    return this.names().flatMap((name) => (EXTENSIONS.includes(path.extname(name)) && !name.endsWith(".d.ts") ? (this.file(name) ?? []) : []));
+  }
+
+  vueFiles(): SourceFile[] {
+    return this.names().flatMap((name) => (name.endsWith(".vue") ? (this.file(name) ?? []) : []));
+  }
+
+  private candidates(from: SourceFile, source: string): string[] {
+    const absolute = path.join(this.root, from.path);
+    return source.startsWith(".") ? [path.resolve(path.dirname(absolute), source)] : (this.matcher(path.dirname(absolute))?.(source) ?? []);
+  }
+
+  /** import한 스타일 파일의 상대 경로 */
+  asset(from: SourceFile, source: string): string | null {
+    for (const candidate of this.candidates(from, source)) {
+      const file = this.inside(candidate);
+      if (file) return file;
+    }
+    return null;
   }
 
   private resolveModule(from: SourceFile, source: string): SourceFile | null {
-    const absolute = path.join(this.root, from.path);
-    const candidates = source.startsWith(".")
-      ? [path.resolve(path.dirname(absolute), source)]
-      : (this.matcher(path.dirname(absolute))?.(source) ?? []);
-    for (const base of candidates) {
+    for (const base of this.candidates(from, source)) {
       const stem = base.replace(/\.(js|jsx|mjs)$/, "");
       const tries = [base, ...EXTENSIONS.flatMap((e) => [base + e, stem + e]), ...EXTENSIONS.map((e) => path.join(base, `index${e}`))];
       for (const candidate of tries) {
@@ -284,6 +320,9 @@ export class Project {
     const visit = `${file.path}#${name}`;
     if (seen.has(visit) || name === "*") return null;
     seen.add(visit);
+    if (file.path.endsWith(".vue") && name === "default") {
+      return { file, name: path.basename(file.path, ".vue"), decl: file.program, value: file.program, constant: true };
+    }
     const own = (local: string) => (type ? this.defineType(file, local) : this.define(file, local, file.program));
     const stars: Node[] = [];
     for (const statement of file.program.body as Node[]) {
