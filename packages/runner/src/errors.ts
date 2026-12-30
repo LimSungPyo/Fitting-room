@@ -8,4 +8,5 @@ export class RunnerError extends Error {
   }
 }
 
-export const cancelled = () => new RunnerError("여는 도중에 닫아서 취소했습니다.");
+/** 취소는 실패와 구분할 수 있게 표준 AbortError로 알린다 */
+export const cancelled = (note = "") => new DOMException(`여는 도중에 닫아서 취소했습니다.${note}`, "AbortError");

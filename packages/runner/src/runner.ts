@@ -56,7 +56,12 @@ export function createRunner(options: RunnerOptions = {}): FittingRunner {
   const getDataDir = () =>
     (dataDirReady ??= mkdir(requestedDataDir, { recursive: true, mode: 0o700 }).then(() => realish(requestedDataDir)));
 
-  async function open(dir: string, onEvent: (event: RunnerEvent) => void): Promise<Session> {
+  async function open(
+    dir: string,
+    onEvent: (event: RunnerEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<Session> {
+    if (signal?.aborted) throw cancelled();
     const id = randomBytes(6).toString("hex");
     const redactor = new Redactor();
     const emit = (event: RunnerEvent) => {
@@ -77,6 +82,8 @@ export function createRunner(options: RunnerOptions = {}): FittingRunner {
       emit,
       opening: Promise.resolve(),
     };
+    const forwardAbort = () => session.abort.abort();
+    signal?.addEventListener("abort", forwardAbort, { once: true });
     active.set(id, session);
     activeSessions.add(id);
     const started = start(session, redactor);
@@ -85,17 +92,21 @@ export function createRunner(options: RunnerOptions = {}): FittingRunner {
       return await started;
     } catch (error) {
       const wasCancelled = session.abort.signal.aborted;
-      const failure = describe(wasCancelled ? cancelled() : error, redactor);
+      let note = "";
       if (wasCancelled) phase(emit, "stopping");
       try {
         await dispose(session);
       } catch (cleanupError) {
-        failure.message += " 만들던 자원을 다 지우지 못해 다음에 앱을 켤 때 다시 정리합니다.";
+        note = " 만들던 자원을 다 지우지 못해 다음에 앱을 켤 때 다시 정리합니다.";
         emit({ type: "log", stream: "stderr", line: describe(cleanupError, redactor).message });
       }
-      if (wasCancelled) phase(emit, "stopped");
+      const { message, detail } = describe(error, redactor);
+      const failure = wasCancelled ? cancelled(note) : new RunnerError(message + note, detail);
+      if (wasCancelled && !note) phase(emit, "stopped");
       else phase(emit, "failed", failure.message);
       throw failure;
+    } finally {
+      signal?.removeEventListener("abort", forwardAbort);
     }
   }
 

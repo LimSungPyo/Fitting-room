@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { addWorktree, copyComposeInputs, hasUncommittedChanges, inspectRepository, removeWorktree } from "../src/git";
@@ -30,6 +30,17 @@ describe("저장소 확인", () => {
     expect(phases).toEqual(["checking", "failed"]);
     expect(await listRecords(dataDir)).toEqual([]);
   });
+});
+
+it("이미 취소된 신호로 열면 아무것도 만들지 않고 AbortError로 거절한다", async () => {
+  const dataDir = track(temporaryDir("data"));
+  const root = track(createRepository("aborted", { "compose.yaml": "services: {}\n" }));
+  const events: unknown[] = [];
+  const opening = createRunner({ dataDir }).open(root, (event) => events.push(event), AbortSignal.abort());
+  await expect(opening).rejects.toMatchObject({ name: "AbortError" });
+  expect(events).toEqual([]);
+  expect(readdirSync(dataDir)).toEqual([]);
+  expect(git(root, "worktree", "list").split("\n")).toHaveLength(1);
 });
 
 it("하위 폴더를 열고, 훅 없이 꺼내고, 원본을 바꾸지 않고, 흔적 없이 지운다", async () => {
