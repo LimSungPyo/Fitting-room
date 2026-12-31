@@ -1,7 +1,7 @@
 import type { ApplyScope, SourceLocation, StyleItem } from "@fitting-room/contract";
 import type { SelectionState } from "@shared/ipc";
-import { Crosshair, MousePointerClick, X } from "lucide-react";
-import { useId } from "react";
+import { Check, Crosshair, MousePointerClick, X } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { api } from "@/api";
 import { runCommand } from "@/commands";
@@ -169,7 +169,35 @@ function ScopePicker({ selection }: { selection: SelectionState }) {
   );
 }
 
-function StyleRow({ style, sample, scope }: { style: StyleItem; sample: string; scope: ApplyScope | null }) {
+const PREVIEW_SCALE = 0.85;
+const PREVIEW_MARGIN = 20;
+
+/** 모양이 저마다 달라도 한 타일 안에 가지런히 들어오게 줄인다 */
+function Preview({ className, children }: { className: string; children: string }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [scale, setScale] = useState(PREVIEW_SCALE);
+  useEffect(() => {
+    const inner = ref.current!;
+    const tile = inner.closest<HTMLElement>("[data-preview]")!;
+    // 화면 밖의 타일은 그릴 때가 되어서야 불린다
+    const observer = new ResizeObserver(() => {
+      if (inner.offsetWidth === 0) return;
+      const width = (tile.clientWidth - PREVIEW_MARGIN) / inner.offsetWidth;
+      const height = (tile.clientHeight - PREVIEW_MARGIN) / inner.offsetHeight;
+      setScale(Math.min(PREVIEW_SCALE, width, height));
+    });
+    observer.observe(inner);
+    observer.observe(tile);
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <span ref={ref} className="block w-max" style={{ scale }}>
+      <span className={className}>{children}</span>
+    </span>
+  );
+}
+
+function StyleTile({ style, sample, scope }: { style: StyleItem; sample: string; scope: ApplyScope | null }) {
   const busy = useStore((state) => state.app.busy !== null);
   const applied = useStore((state) => state.app.applied?.styleId === style.id);
   const disabled = !scope || busy;
@@ -178,34 +206,37 @@ function StyleRow({ style, sample, scope }: { style: StyleItem; sample: string; 
   };
   return (
     // 화면 밖의 미리보기는 그리지 않아, 스타일이 많아도 느려지지 않는다
-    <li className={cn("relative border-b [contain-intrinsic-size:auto_138px] [content-visibility:auto]", applied && "bg-selected", !scope && "opacity-50")}>
+    <li className={cn("group relative [contain-intrinsic-size:auto_106px] [content-visibility:auto]", !scope && "opacity-50")}>
       <button
         type="button"
         aria-label={`${style.name} 적용`}
+        aria-description={style.description}
         aria-current={applied || undefined}
         aria-disabled={disabled}
         onClick={apply}
-        className="absolute inset-0 hover:bg-muted/50"
+        className="peer absolute inset-0 rounded-2xl outline-none"
       />
-      <div className="pointer-events-none relative px-3 py-2.5">
-        <div className="flex min-h-16 items-center justify-center overflow-hidden rounded-sm bg-stone-100 p-2.5" data-preview>
-          {/* 마우스를 올리고 누를 때의 모양도 볼 수 있게 진짜 버튼으로 둔다. 키보드는 바깥 버튼을 쓴다. */}
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-hidden
-            onClick={apply}
-            className="pointer-events-auto max-w-full text-stone-900"
-          >
-            <span className={style.className}>{sample}</span>
-          </button>
-        </div>
-        <p className="mt-1.5 flex items-baseline gap-2">
-          <span className="font-medium">{style.name}</span>
-          {applied && <span className="text-xs text-muted-foreground">적용됨</span>}
-        </p>
-        <p className="text-xs text-muted-foreground">{style.description}</p>
+      <div
+        data-preview
+        className={cn(
+          "pointer-events-none relative flex h-20 items-center justify-center overflow-hidden rounded-2xl",
+          "peer-focus-visible:outline-2 peer-focus-visible:outline-primary",
+          // 속이 비고 글자가 어두운 모양은 어두운 테마에서 바탕 없이는 보이지 않는다
+          (style.traits?.look === "outline" || style.traits?.look === "text") && "dark:bg-stone-100",
+          applied && "ring-2 ring-primary ring-inset",
+        )}
+      >
+        {/* 마우스를 올리고 누를 때의 모양도 볼 수 있게 진짜 버튼으로 둔다. 키보드는 바깥 버튼을 쓴다. */}
+        <button type="button" tabIndex={-1} aria-hidden onClick={apply} className="pointer-events-auto shrink-0 text-stone-900 transition-transform duration-200 ease-out group-hover:scale-105 motion-reduce:transition-none">
+          <Preview className={style.className}>{sample}</Preview>
+        </button>
+        {applied && (
+          <span className="absolute top-2 right-2 flex size-4.5 items-center justify-center rounded-full bg-primary text-primary-foreground">
+            <Check className="size-3" strokeWidth={3} aria-hidden />
+          </span>
+        )}
       </div>
+      <p className={cn("pointer-events-none relative truncate px-1 pt-1.5 text-center text-xs", applied ? "font-semibold" : "text-muted-foreground")}>{style.name}</p>
     </li>
   );
 }
@@ -238,9 +269,9 @@ function StyleList({ selection }: { selection: SelectionState }) {
           <StyleSearch canCompare={selection.picked.look !== undefined} selectionId={selection.id} />
           <AskNote />
           {found.length === 0 && <p className="px-3 pb-3 text-muted-foreground">맞는 스타일이 없습니다. 조건을 줄여 보세요.</p>}
-          <ul aria-label="스타일">
+          <ul aria-label="스타일" className="grid grid-cols-[repeat(auto-fill,minmax(128px,1fr))] gap-x-2.5 gap-y-3 px-3 pt-1 pb-6">
             {found.map((style) => (
-              <StyleRow key={style.id} style={style} sample={text.slice(0, 20) || "버튼"} scope={scope} />
+              <StyleTile key={style.id} style={style} sample={text.slice(0, 12) || "버튼"} scope={scope} />
             ))}
           </ul>
         </>
