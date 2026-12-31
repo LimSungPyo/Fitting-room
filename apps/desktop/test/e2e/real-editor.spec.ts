@@ -9,9 +9,24 @@ test("실제 카탈로그의 모양을 미리 보여 주고 실제 편집기로 
   await expect(inspector.getByRole("button", { name: / 적용$/ })).toHaveCount(styles.length);
 
   // @source가 빠지면 클래스만 있고 모양이 없다.
-  const outline = inspector.getByRole("listitem").filter({ has: page.getByText("헤어라인", { exact: true }) }).locator("[data-preview] span");
+  const outline = inspector.getByRole("listitem").filter({ has: page.getByText("헤어라인", { exact: true }) }).locator("[data-preview] button > span > span");
   await expect(outline).toHaveCSS("border-top-width", "1px");
   await expect(outline).toHaveCSS("padding-left", "24px");
+  // 설명 없이 모양과 이름만 있고, 어떤 모양도 타일 밖으로 잘리지 않는다
+  await expect(inspector.getByText(styles[0]!.description, { exact: true })).toHaveCount(0);
+  const cut: string[] = [];
+  for (const item of await inspector.getByRole("list", { name: "스타일" }).getByRole("listitem").all()) {
+    await item.scrollIntoViewIfNeeded();
+    await expect.poll(() => item.evaluate((li) => (li.querySelector("[data-preview] button > span") as HTMLElement).offsetWidth)).toBeGreaterThan(0);
+    const fits = () => item.evaluate((li) => {
+      const tile = li.querySelector("[data-preview]")!.getBoundingClientRect();
+      const inner = li.querySelector("[data-preview] button > span")!.getBoundingClientRect();
+      return inner.left >= tile.left && inner.right <= tile.right && inner.top >= tile.top && inner.bottom <= tile.bottom;
+    });
+    await expect.poll(fits, { timeout: 1000 }).toBe(true).catch(async () => cut.push(await item.innerText()));
+  }
+  expect(cut).toEqual([]);
+  await inspector.getByRole("list", { name: "스타일" }).evaluate((list) => list.scrollIntoView());
   await app.screenshot("16-real-catalog");
 
   await app.applyStyle("헤어라인");
