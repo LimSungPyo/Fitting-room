@@ -1,9 +1,10 @@
 import path from "node:path";
 import { parseStyleClass } from "@fitting-room/catalog";
 import type { PickedElement } from "@fitting-room/contract";
-import { newline, printJsxValue, type TextEdit } from "./edits";
+import { applyEdits, newline, printJsxValue, type TextEdit } from "./edits";
 import { Refusal } from "./errors";
 import { enclosingFunction, literalText } from "./evaluate";
+import { isOwn } from "./history";
 import { isIcon, printCondition, type Changes, type Entry, type PlainSelection, type Site, type Use } from "./plain";
 import { insertAttribute } from "./plan";
 import { calleeName, unwrap, type Node, type Project, type SourceFile } from "./project";
@@ -56,6 +57,24 @@ function destinationOf(project: Project, file: SourceFile): Destination {
     ? { file, start: after.end, end: after.end, text: `${eol}${last ? "" : eol}${text}` }
     : { file, start: 0, end: 0, text: `${text}${eol}` };
   return { path: target, module: local, connect };
+}
+
+/** target을 연결한 import를 모두 빼, destinationOf가 넣기 전 모양으로 되돌린다 */
+function disconnect(project: Project, changes: Changes, target: string): void {
+  const next = project.withOverlay(new Map([...changes.files].map(([file, { after }]) => [file, after])));
+  const edits = next.all().flatMap((file) => {
+    const imports = file.byType.get("ImportDeclaration") ?? [];
+    const directive = (file.program.directives as Node[]).at(-1);
+    return imports.flatMap((node): TextEdit[] => {
+      if (next.asset(file, node.source.value) !== target) return [];
+      if (node.start === 0) return [{ file, start: 0, end: node.end + /^(\r?\n)?/.exec(file.text.slice(node.end))![0].length, text: "" }];
+      // "use client" 뒤에 첫 import로 넣을 때는 빈 줄도 하나 넣었다
+      const spaced = directive && node === imports[0] && /^(\r?\n){2}$/.test(file.text.slice(directive.end, node.start));
+      const start = spaced ? directive.end : node.start - /(\r?\n)?$/.exec(file.text.slice(0, node.start))![0].length;
+      return [{ file, start, end: node.end, text: "" }];
+    });
+  });
+  for (const [file, { after }] of applyEdits(edits)) changes.set(file, after);
 }
 
 export function dependencies(project: Project): Record<string, string> {
@@ -235,7 +254,13 @@ export function selectJsx(project: Project, picked: PickedElement): PlainSelecti
     // 클래스를 뺀 파일이 쓰던 스타일도 치운다
     for (const name of [...changes.files.keys()]) needed.set(destination(project.file(name)!).path, needed.get(destination(project.file(name)!).path) ?? []);
     const sources = project.all().map((source) => changes.text(source.path));
-    for (const [target, classes] of needed) changes.set(target, updateStylesheet(changes.text(target), classes, (name) => sources.some((text) => mentions(text, name)), changes.tuned));
+    for (const [target, classes] of needed) {
+      const before = changes.text(target);
+      const after = updateStylesheet(before, classes, (name) => sources.some((text) => mentions(text, name)), changes.tuned);
+      // 앱이 만든 파일은 비면 지워지므로, 없는 파일을 import하지 않게 먼저 연결을 끊는다
+      if (isOwn(target) && before !== "" && after === "") disconnect(project, changes, target);
+      changes.set(target, after);
+    }
   }
   return { component, site, twins, fit, finish };
 }
