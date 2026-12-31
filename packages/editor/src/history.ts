@@ -8,7 +8,7 @@ import type { Project } from "./project";
 type FileChange = EditResult["files"][number];
 
 /** 앱이 만드는 스타일 파일. 없는 것과 빈 것을 같게 보고, 비면 지운다 */
-const isOwn = (file: string) => /(^|\/)fitting-room(\.module)?\.css$/.test(file);
+export const isOwn = (file: string) => /(^|\/)fitting-room(\.module)?\.css$/.test(file);
 
 function put(project: Project, file: string, text: string, write = writeFileSync as (path: string, text: string) => void): void {
   const target = path.join(project.root, file);
