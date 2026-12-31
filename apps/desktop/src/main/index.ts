@@ -54,6 +54,8 @@ function createWindow(): BrowserWindow {
 }
 
 function run(): void {
+  // 포장한 앱은 묶인 아이콘을 쓴다. 터미널에서 켜면 Electron 아이콘이 나와서 바꿔 준다.
+  if (!app.isPackaged) app.dock?.setIcon(join(import.meta.dirname, "../../build/icon.png"));
   if (devUrl) applyDevPolicy(devUrl);
   else serveApp(join(import.meta.dirname, "../renderer"));
   session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
@@ -101,15 +103,7 @@ function run(): void {
     onBlocked: (message) => controller.notify("error", message),
     onInput: (input) => onInput(input, "target"),
   });
-  const controller = new SessionController(services, target, store, recovery, emit, async (defaultPath) => {
-    const result = await dialog.showSaveDialog(window, {
-      title: "패치 저장",
-      buttonLabel: "저장",
-      defaultPath,
-      filters: [{ name: "패치", extensions: ["patch"] }],
-    });
-    return result.canceled ? null : result.filePath;
-  });
+  const controller = new SessionController(services, target, store, recovery, emit);
 
   window.webContents.on("before-input-event", (event, input) => {
     if (onInput(input, "app")) event.preventDefault();
@@ -165,10 +159,17 @@ function run(): void {
     clearSelection: () => controller.clearSelection(),
     setHighlight: (scope) => controller.setHighlight(scope),
     applyStyle: ({ styleId, scope }) => controller.apply(styleId, scope),
+    previewTweaks: (tweaks) => controller.previewTweaks(tweaks),
+    adjustStyle: ({ tweaks, scope }) => controller.adjust(tweaks, scope),
+    findAgents: () => services.assistant.installed(),
+    setAgent: async (agent) => controller.setAgent(agent),
+    setAssistant: async (input) => controller.setAssistant(input),
+    askStyles: (input) => controller.askStyles(input),
+    cancelAsk: async () => services.assistant.cancel(),
     undo: () => controller.undo(),
     redo: () => controller.redo(),
-    savePatch: async () => void controller.savePatch(),
-    saveRecovery: async (id) => void controller.saveRecovery(id),
+    answerQuestion: async (answer) => controller.answerQuestion(answer),
+    revertRecovery: (id) => controller.revertRecovery(id),
     discardRecovery: async (id) => controller.discardRecovery(id),
     answerClosePrompt: async (decision) => controller.answerClosePrompt(decision),
     reloadTarget: async () => controller.reloadTarget(),

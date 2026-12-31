@@ -1,10 +1,13 @@
+import type { AgentId, AssistantSettings } from "./agents";
 import type {
   Analysis,
   ApplyScope,
   EditResult,
   PickedElement,
+  RunnerQuestion,
   SessionPhase,
   StyleItem,
+  Tweaks,
 } from "@fitting-room/contract";
 
 export type FileChange = EditResult["files"][number];
@@ -26,7 +29,12 @@ export interface LayoutSettings {
 export interface Settings {
   device: DeviceId;
   layout: LayoutSettings;
+  /** 스타일을 문장으로 찾을 때 쓸 에이전트. 사용자가 켜야만 쓴다 */
+  assistant: AssistantSettings;
 }
+
+/** message가 null이면 새로 묻거나 그만둬서 버린 답이다 */
+export type AskResult = { ok: true; ids: string[]; reason: string } | { ok: false; message: string | null };
 
 export interface RecentProject {
   dir: string;
@@ -36,24 +44,28 @@ export interface RecentProject {
   missing: boolean;
 }
 
-/** 앱이 갑자기 꺼져 저장하지 못한 변경 */
+/** 앱이 갑자기 꺼져, 둘지 되돌릴지 고르지 못한 변경 */
 export interface RecoveryItem {
   id: string;
   name: string;
-  originalDir: string;
+  projectDir: string;
   savedAt: number;
   fileCount: number;
 }
 
 export interface ProjectState {
   name: string;
-  originalDir: string;
+  /** 연 폴더. 다 열리면 그 안에서 고른 프론트엔드 폴더가 된다 */
+  dir: string;
   phase: SessionPhase;
   /** 실패했을 때 어느 단계에서 멈췄는지 */
   failedPhase: SessionPhase | null;
   message: string | null;
   url: string | null;
-  originalHasUncommittedChanges: boolean;
+  /** 여는 도중 사용자에게 묻는 것 */
+  question: RunnerQuestion | null;
+  /** 다 열린 뒤 알려 줄 것 */
+  notice: string | null;
 }
 
 export interface SelectionState {
@@ -65,7 +77,7 @@ export interface SelectionState {
 }
 
 export type CloseReason = "close" | "open" | "quit";
-export type CloseDecision = "save" | "discard" | "cancel";
+export type CloseDecision = "keep" | "revert" | "cancel";
 
 export interface AppState {
   project: ProjectState | null;
@@ -81,7 +93,7 @@ export interface AppState {
   canUndo: boolean;
   canRedo: boolean;
   /** 되돌리지 않은 변경이 있어 닫아도 되는지 묻는 중 */
-  closePrompt: { reason: CloseReason; fileCount: number; saving: boolean } | null;
+  closePrompt: { reason: CloseReason; fileCount: number; reverting: boolean } | null;
   recents: RecentProject[];
   recoveries: RecoveryItem[];
   settings: Settings;
@@ -138,10 +150,23 @@ export interface FittingRoomApi {
   clearSelection(): Promise<void>;
   setHighlight(scope: ApplyScope | null): Promise<void>;
   applyStyle(input: { styleId: string; scope: ApplyScope }): Promise<void>;
+  /** 코드는 그대로 두고 화면에서만 보여 준다. null이면 걷어 낸다 */
+  previewTweaks(tweaks: Tweaks | null): Promise<void>;
+  adjustStyle(input: { tweaks: Tweaks; scope: ApplyScope }): Promise<void>;
+  /** 이 PC에 설치된 에이전트 */
+  findAgents(): Promise<AgentId[]>;
+  setAgent(agent: AgentId): Promise<void>;
+  /** 켜면 그 에이전트로 보내는 데 동의한 것으로 적는다 */
+  setAssistant(input: { agent: AgentId; on: boolean }): Promise<void>;
+  /** 고른 요소에 맞는 스타일을 에이전트에게 찾게 한다 */
+  askStyles(input: { agent: AgentId; request: string }): Promise<AskResult>;
+  cancelAsk(): Promise<void>;
   undo(): Promise<void>;
   redo(): Promise<void>;
-  savePatch(): Promise<void>;
-  saveRecovery(id: string): Promise<void>;
+  /** 여는 도중의 질문에 답한다. null이면 그만 연다 */
+  answerQuestion(answer: string | null): Promise<void>;
+  revertRecovery(id: string): Promise<void>;
+  /** 바뀐 코드는 그대로 두고 알림만 지운다 */
   discardRecovery(id: string): Promise<void>;
   answerClosePrompt(decision: CloseDecision): Promise<void>;
   reloadTarget(): Promise<void>;
@@ -170,10 +195,17 @@ export const API_METHODS = [
   "clearSelection",
   "setHighlight",
   "applyStyle",
+  "previewTweaks",
+  "adjustStyle",
+  "findAgents",
+  "setAgent",
+  "setAssistant",
+  "askStyles",
+  "cancelAsk",
   "undo",
   "redo",
-  "savePatch",
-  "saveRecovery",
+  "answerQuestion",
+  "revertRecovery",
   "discardRecovery",
   "answerClosePrompt",
   "reloadTarget",

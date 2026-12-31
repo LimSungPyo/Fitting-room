@@ -1,35 +1,8 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { cancelled, RunnerError } from "./errors";
-import type { ComposeService } from "./transform";
-
-export interface WebCandidate {
-  service: string;
-  url: string;
-  /** 사용자가 개발하는 화면일 가능성. 클수록 먼저 고른다 */
-  rank: number;
-}
 
 export type Answer = "waiting" | "not-html" | "html-error" | "app-error" | "html" | "app";
 
-const APP_MARKERS = /\/_next\/|\/@vite\/client|\/@react-refresh|id=["'](root|app|__next)["']|data-reactroot/;
-const WEB_NAME = /web|front|client|app|ui|site|next|vite/i;
-
-export function findCandidates(services: Record<string, ComposeService>): WebCandidate[] {
-  return Object.entries(services)
-    .flatMap(([service, config]) =>
-      (config.ports ?? [])
-        .filter((port) => (port.protocol ?? "tcp") === "tcp")
-        .map((port) => ({
-          service,
-          url: `http://localhost:${port.published}`,
-          rank:
-            (config.build ? 4 : 0) +
-            (config.volumes?.some((mount) => mount.type === "bind") ? 2 : 0) +
-            (WEB_NAME.test(service) ? 1 : 0),
-        })),
-    )
-    .sort((a, b) => b.rank - a.rank);
-}
+const APP_MARKERS = /\/_next\/|\/@vite\/client|\/@react-refresh|\/static\/js\/bundle\.js/;
 
 export function classify(status: number, contentType: string, body: string): Answer {
   if (!/text\/html|application\/xhtml/i.test(contentType)) return "not-html";
@@ -38,86 +11,78 @@ export function classify(status: number, contentType: string, body: string): Ans
   return app ? "app-error" : "html-error";
 }
 
-const GRACE_MS = 15_000;
-
-/** 지금 골라도 되면 후보를, 더 기다려야 하면 null을 돌려준다 */
-export function choose(
-  candidates: WebCandidate[],
-  answers: ReadonlyMap<WebCandidate, Answer>,
-  sinceFirstHtmlMs: number,
-  lastChance = false,
-): WebCandidate | null {
-  const by = (wanted: Answer) => candidates.find((candidate) => answers.get(candidate) === wanted);
-  const app = by("app");
-  if (app) return app;
-  const html = by("html");
-  if (html) {
-    const better = candidates.some(
-      (candidate) =>
-        candidate !== html &&
-        candidate.rank >= html.rank &&
-        ["waiting", "app-error"].includes(answers.get(candidate) ?? "waiting"),
-    );
-    if (!better || lastChance || sinceFirstHtmlMs >= GRACE_MS) return html;
-  }
-  // 첫 화면이 404이거나 오류여도 개발 서버가 답하면 사용자에게 보여 주는 편이 낫다
-  return lastChance || sinceFirstHtmlMs >= GRACE_MS ? (by("app-error") ?? null) : null;
+/** next start로 띄운 배포용 화면에는 코드 위치 정보가 없어 요소를 고를 수 없다 */
+async function isProductionNext(url: string, body: string, signal: AbortSignal): Promise<boolean> {
+  const base = /["'(](\/[^"'\s]*?)?\/_next\//.exec(body);
+  if (!base) return false;
+  const response = await fetch(new URL(`${base[1] ?? ""}/__nextjs_original-stack-frames`, url), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ frames: [], isServer: false, isEdgeServer: false, isAppDirectory: true }),
+    signal,
+  });
+  await response.body?.cancel();
+  return !response.ok;
 }
 
-async function ask(url: string, signal: AbortSignal): Promise<Answer> {
+export async function ask(url: string, stop: AbortSignal | undefined, timeoutMs = 60_000): Promise<Answer> {
+  const signal = AbortSignal.any([...(stop ? [stop] : []), AbortSignal.timeout(timeoutMs)]);
   try {
-    const response = await fetch(url, {
-      headers: { accept: "text/html" },
-      // 첫 요청에서 컴파일하는 개발 서버는 답이 늦다
-      signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
-    });
-    return classify(response.status, response.headers.get("content-type") ?? "", await response.text());
+    const response = await fetch(url, { headers: { accept: "text/html" }, signal });
+    const body = await response.text();
+    const answer = classify(response.status, response.headers.get("content-type") ?? "", body);
+    if (answer.startsWith("app") && (await isProductionNext(url, body, signal))) return "html";
+    return answer;
   } catch {
     return "waiting";
   }
 }
 
-export interface WaitOptions {
-  timeoutMs: number;
-  signal: AbortSignal;
-  /** 지금 떠 있는 서비스 이름. 후보가 모두 꺼졌으면 기다리지 않는다 */
-  runningServices: () => Promise<ReadonlySet<string>>;
+const LOCAL_URL = /\b(https?):\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):(\d+)(\/[^\s"'<>)]*)?/g;
+
+/** 로그에 찍힌 이 컴퓨터의 주소. 쿠키와 CORS가 어긋나지 않게 이름은 모두 localhost로 맞춘다 */
+export function urlsIn(line: string): string[] {
+  return [...line.matchAll(LOCAL_URL)].map(([, protocol, port, path]) => `${protocol}://localhost:${port}${path ?? "/"}`);
 }
 
-export async function waitForWeb(candidates: WebCandidate[], options: WaitOptions): Promise<WebCandidate> {
-  if (candidates.length === 0) {
-    throw new RunnerError("포트를 연 서비스가 없어 화면을 띄울 수 없습니다. compose 파일의 ports를 확인해 주세요.");
-  }
-  const finished = new AbortController();
-  const signal = AbortSignal.any([options.signal, finished.signal]);
-  const answers = new Map<WebCandidate, Answer>();
-  let firstHtmlAt: number | null = null;
-  const polls = candidates.map(async (candidate) => {
-    while (!signal.aborted) {
-      const answer = await ask(candidate.url, signal);
-      answers.set(candidate, answer);
-      if (answer !== "waiting" && answer !== "not-html" && answer !== "html-error") firstHtmlAt ??= Date.now();
-      await sleep(500, undefined, { signal }).catch(() => {});
-    }
-  });
-  const deadline = Date.now() + options.timeoutMs;
+const GRACE_MS = 15_000;
+
+/** 지금 골라도 되면 주소를, 더 기다려야 하면 null을 돌려준다. answers는 먼저 볼 것부터 늘어놓는다 */
+export function choose(answers: ReadonlyMap<string, Answer>, sinceFirstMs: number): string | null {
+  const by = (wanted: Answer) => [...answers].find(([, answer]) => answer === wanted)?.[0] ?? null;
+  // 첫 화면이 404이거나 오류여도 개발 서버가 답하면 사용자에게 보여 주는 편이 낫다
+  return by("app") ?? (sinceFirstMs >= GRACE_MS ? (by("app-error") ?? by("html")) : null);
+}
+
+/** 개발 서버가 화면을 돌려줄 때까지 기다린다. 제한 시간을 넘기면 null */
+export async function waitForWeb(candidates: () => Promise<string[]>, timeoutMs: number, signal: AbortSignal): Promise<string | null> {
+  const answers = new Map<string, Answer>();
+  const asking = new Set<string>();
+  const stop = new AbortController();
+  const both = AbortSignal.any([signal, stop.signal]);
+  const deadline = Date.now() + timeoutMs;
+  let firstAt: number | null = null;
   try {
-    for (let round = 1; ; round++) {
-      if (options.signal.aborted) throw cancelled();
-      const lastChance = Date.now() >= deadline;
-      const chosen = choose(candidates, answers, firstHtmlAt === null ? 0 : Date.now() - firstHtmlAt, lastChance);
-      if (chosen) return chosen;
-      if (lastChance) throw new RunnerError("제한 시간 안에 화면을 돌려주는 웹 서비스를 찾지 못했습니다.");
-      if (round % 10 === 0) {
-        const running = await options.runningServices();
-        if (!candidates.some((candidate) => running.has(candidate.service))) {
-          throw new RunnerError("웹 서비스가 시작하자마자 꺼졌습니다. 로그를 확인해 주세요.");
-        }
+    for (;;) {
+      const urls = await candidates();
+      signal.throwIfAborted();
+      for (const url of urls) {
+        if (asking.has(url)) continue;
+        asking.add(url);
+        // 첫 요청에서 컴파일하는 개발 서버는 답이 늦으므로 기다리지 않고 다음 후보로 넘어간다
+        void ask(url, both).then((answer) => {
+          answers.set(url, answer);
+          if (/^(app|html)/.test(answer) && answer !== "html-error") firstAt ??= Date.now();
+          asking.delete(url);
+        });
       }
-      await sleep(250);
+      const ordered = new Map(urls.map((url) => [url, answers.get(url) ?? "waiting"]));
+      const lastChance = Date.now() >= deadline;
+      const chosen = choose(ordered, lastChance ? Infinity : firstAt === null ? 0 : Date.now() - firstAt);
+      if (chosen || lastChance) return chosen;
+      await sleep(300, undefined, { signal });
     }
   } finally {
-    finished.abort();
-    await Promise.all(polls);
+    stop.abort();
   }
 }

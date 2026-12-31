@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -36,4 +36,16 @@ it("깨진 파일은 따로 두고 기본값으로 시작한다", () => {
   writeFileSync(join(dir, "settings.json"), "{ 깨짐");
   expect(new SettingsStore(dir).settings.device).toBe("pc");
   expect(existsSync(join(dir, "settings.json.broken"))).toBe(true);
+});
+
+it.each([
+  ["0.2.0", undefined, { on: false, agent: null, agreed: [] }],
+  ["0.3.0에서 켠", true, { on: true, agent: null, agreed: ["claude"] }],
+  ["0.3.0에서 끈", false, { on: false, agent: null, agreed: [] }],
+])("%s 설정 파일을 이어서 쓴다", (_, before, after) => {
+  new SettingsStore(dir).update({ device: "mobile" });
+  const file = join(dir, "settings.json");
+  const saved = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...saved, settings: { ...saved.settings, assistant: before } }));
+  expect(new SettingsStore(dir).settings).toMatchObject({ device: "mobile", assistant: after });
 });

@@ -1,4 +1,4 @@
-import { rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "./app";
 
@@ -7,16 +7,47 @@ const MOD = process.platform === "darwin" ? "meta" : "control";
 test("열지 못하면 이유를 보여 주고 다시 시도할 수 있다", async ({ app }) => {
   await app.launch();
   const { page } = app;
-  const dir = app.createProject("no-compose", false);
+  const dir = app.createProject("no-frontend", false);
   await app.stubFolderDialog(dir);
   await app.press("app", "o", [MOD]);
   await expect(page.getByRole("heading", { name: "프로젝트를 열지 못했습니다" })).toBeVisible();
-  await expect(page.getByRole("alert")).toContainText("Docker Compose 파일이 없습니다");
+  await expect(page.getByRole("alert")).toContainText("React 프론트엔드를 찾지 못했습니다");
   await app.screenshot("07-open-failed");
 
-  writeFileSync(join(dir, "compose.yml"), "services: {}\n");
+  writeFileSync(join(dir, "package.json"), "{}\n");
   await page.getByRole("button", { name: "다시 시도" }).click();
   await expect(page.getByText("실행 중", { exact: true })).toBeVisible();
+});
+
+test("프론트엔드가 여러 개면 고르게 하고, 다음에는 고른 것을 바로 연다", async ({ app }) => {
+  await app.launch();
+  const { page } = app;
+  const root = app.createProject("mono", false);
+  for (const name of ["admin", "web"]) {
+    mkdirSync(join(root, "apps", name), { recursive: true });
+    writeFileSync(join(root, "apps", name, "package.json"), "{}\n");
+  }
+  await app.stubFolderDialog(root);
+  await page.getByRole("button", { name: /^폴더 열기/ }).click();
+  const question = page.getByRole("region", { name: "어느 화면을 열까요?" });
+  await expect(question.getByRole("button")).toHaveCount(2);
+  await app.screenshot("22-choose-frontend");
+  await question.getByRole("button", { name: /apps\/web/ }).click();
+  await expect(page.getByText("실행 중", { exact: true })).toBeVisible();
+  await expect(page.getByRole("banner")).toContainText("web");
+  await page.getByRole("button", { name: "프로젝트 닫기" }).click();
+  await page.getByRole("button", { name: new RegExp(`${root}/apps/web`) }).first().click();
+  await expect(page.getByText("실행 중", { exact: true })).toBeVisible();
+});
+
+test("패키지가 없으면 설치할 명령을 알려 준다", async ({ app }) => {
+  await app.launch();
+  const { page } = app;
+  const dir = app.createProject("not-installed");
+  await app.stubFolderDialog(dir);
+  await page.getByRole("button", { name: /^폴더 열기/ }).click();
+  await expect(page.getByRole("alert")).toContainText(`${dir}에서 npm install을 실행한`);
+  await expect(page.getByRole("button", { name: "다시 시도" })).toBeFocused();
 });
 
 test("고를 수 없는 범위는 이유를 보여 주고, 버튼이 아니면 적용을 막는다", async ({ app }) => {
@@ -150,7 +181,7 @@ test("여는 도중 취소하면 시작 화면으로 돌아오고 다시 열 수
   await app.stubFolderDialog(app.createProject("shop"));
   await page.getByRole("button", { name: /^폴더 열기/ }).click();
   await page.getByRole("button", { name: "취소" }).click();
-  await expect(page.getByRole("heading", { name: "실행 환경을 정리하고 있습니다" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "개발 서버를 끄고 있습니다" })).toBeVisible();
   await app.screenshot("14-canceling");
   await expect(page.getByRole("heading", { name: "프로젝트 열기" })).toBeVisible();
   await expect(page.getByRole("alert")).toHaveCount(0);

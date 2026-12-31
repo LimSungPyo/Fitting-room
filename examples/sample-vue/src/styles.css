@@ -1,0 +1,22 @@
+:root {
+  --board-primary: #2459d6;
+  --board-danger: #c62828;
+  --board-line: #d5dae3;
+  --board-radius: 6px;
+}
+
+body {
+  margin: 0;
+  font-family: system-ui, sans-serif;
+}
+
+.board-button {
+  padding: 8px 14px;
+  border: 1px solid var(--board-line);
+  border-radius: var(--board-radius);
+  background: #fff;
+}
+
+.toolbar .board-button:hover {
+  background: #eef2fb;
+}

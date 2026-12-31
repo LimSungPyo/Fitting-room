@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { _electron, test as base, expect } from "@playwright/test";
 import type { ElectronApplication, Page } from "@playwright/test";
@@ -8,11 +8,14 @@ import type { ElectronApplication, Page } from "@playwright/test";
 const APP_DIR = join(import.meta.dirname, "../..");
 // 실제 runner는 운영체제가 주는 빈 포트를 쓰므로 번호를 가리지 않는다.
 const TARGET_URL = /^http:\/\/localhost:\d+\/$/;
+/** 지정하면 포장한 앱을 시험한다. Finder에서 켠 것처럼 터미널의 PATH를 주지 않는다. */
+const PACKAGED_APP = process.env["FITTING_ROOM_APP"];
+const FINDER_ENV = { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: homedir(), SHELL: userInfo().shell ?? "/bin/zsh", TMPDIR: tmpdir() };
 /** 지정하면 주요 상태의 화면을 여기에 남긴다. 저장소에는 넣지 않는다. */
 const SCREENS_DIR = process.env["FITTING_ROOM_SCREENS"];
 
 export class TestApp {
-  readonly root = mkdtempSync(join(tmpdir(), "fitting-room-e2e-"));
+  readonly root = realpathSync(mkdtempSync(join(tmpdir(), "fitting-room-e2e-")));
   readonly #events = join(this.root, "events.log");
   electron!: ElectronApplication;
   page!: Page;
@@ -23,15 +26,18 @@ export class TestApp {
     this.electron = await _electron.launch({
       // 기본값은 밝은 테마로 고정하는 것이라, 앱이 시스템 테마를 따르는지 볼 수 없다.
       colorScheme: null,
-      args: [APP_DIR, `--user-data-dir=${join(this.root, "user-data")}`],
+      ...(PACKAGED_APP ? { executablePath: PACKAGED_APP } : {}),
+      args: [...(PACKAGED_APP ? [] : [APP_DIR]), `--user-data-dir=${join(this.root, "user-data")}`],
       env: {
-        ...(process.env as Record<string, string>),
+        ...(PACKAGED_APP ? FINDER_ENV : (process.env as Record<string, string>)),
         FITTING_ROOM_FAKES: "runner,picker,editor",
         // 어떤 시험도 사용자의 ~/.fitting-room을 쓰지 않게 한다.
         FITTING_ROOM_DATA_DIR: join(this.root, "data"),
-        FITTING_ROOM_FAKE_ROOT: this.root,
         FITTING_ROOM_FAKE_EVENTS: this.#events,
         FITTING_ROOM_FAKE_STEP_MS: "250",
+        // 시험하는 PC에 깔린 진짜 에이전트를 부르지 않는다.
+        FITTING_ROOM_CLAUDE: join(this.root, "claude"),
+        FITTING_ROOM_CODEX: join(this.root, "codex"),
         ...env,
       },
     });
@@ -56,12 +62,10 @@ export class TestApp {
     return existsSync(this.#events) ? readFileSync(this.#events, "utf8").trim().split("\n") : [];
   }
 
-  createProject(name: string, compose = true): string {
-    // 저장소의 하위 폴더를 연 상황으로 만든다.
-    execFileSync("git", ["init", "-q", this.root]);
+  createProject(name: string, frontend = true): string {
     const dir = join(this.root, name);
     mkdirSync(dir);
-    if (compose) writeFileSync(join(dir, "compose.yml"), "services: {}\n");
+    if (frontend) writeFileSync(join(dir, "package.json"), "{}\n");
     return dir;
   }
 
@@ -70,16 +74,6 @@ export class TestApp {
     await this.electron.evaluate(({ dialog }, filePath) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] });
     }, dir);
-  }
-
-  async stubSaveDialog(path: string | null): Promise<void> {
-    await this.electron.evaluate(({ dialog }, filePath) => {
-      const stub = async (_window: unknown, options: Electron.SaveDialogOptions) => {
-        (globalThis as Record<string, unknown>)["savedDefaultPath"] = options.defaultPath;
-        return { canceled: filePath === null, filePath: filePath ?? "" };
-      };
-      dialog.showSaveDialog = stub as typeof dialog.showSaveDialog;
-    }, path);
   }
 
   async openProject(dir: string): Promise<void> {
@@ -126,6 +120,14 @@ export class TestApp {
     }, { pattern: TARGET_URL.source, ...point });
   }
 
+  /** 고르느라 올려 둔 포인터를 치워 hover가 아닌 평소 배경색을 읽는다. */
+  async backgroundOf(text: string): Promise<string> {
+    await this.electron.evaluate(({ webContents }, pattern) => {
+      webContents.getAllWebContents().find((item) => new RegExp(pattern).test(item.getURL()))?.sendInputEvent({ type: "mouseMove", x: 1, y: 1 });
+    }, TARGET_URL.source);
+    return this.inTarget(`getComputedStyle([...document.querySelectorAll("button, a")].find((item) => item.textContent.trim() === ${JSON.stringify(text)})).backgroundColor`);
+  }
+
   async pick(text: string): Promise<void> {
     await this.page.getByRole("button", { name: "선택 모드" }).click();
     await expect(this.page.getByRole("button", { name: "고르는 중" })).toBeVisible();
@@ -136,7 +138,9 @@ export class TestApp {
 
   async applyStyle(name: string): Promise<void> {
     // 가운데에는 미리보기 버튼이 있어 이름이 적힌 아래쪽을 누른다.
-    const row = this.inspector.getByRole("listitem").filter({ hasText: name });
+    const row = this.inspector.getByRole("listitem").filter({ has: this.page.getByText(name, { exact: true }) });
+    // 화면 밖의 행은 그리지 않아 높이가 어림값이다.
+    await row.scrollIntoViewIfNeeded();
     const { height } = (await row.boundingBox())!;
     await row.click({ position: { x: 20, y: height - 12 } });
   }
@@ -177,8 +181,8 @@ export class TestApp {
     if (this.electron) {
       const closing = this.electron.close().catch(() => undefined);
       // 변경을 남긴 채 끝난 테스트는 앱이 닫기 전에 묻는다.
-      const discard = this.page.getByRole("button", { name: "저장하지 않고 닫기" }).click();
-      await Promise.all([closing, discard.catch(() => undefined)]);
+      const keep = this.page.getByRole("button", { name: "그대로 두고 닫기" }).click();
+      await Promise.all([closing, keep.catch(() => undefined)]);
     }
     rmSync(this.root, { recursive: true, force: true });
   }

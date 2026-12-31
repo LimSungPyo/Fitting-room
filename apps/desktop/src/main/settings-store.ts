@@ -2,18 +2,28 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import type { RecentProject, Settings } from "../shared/ipc";
-import { deviceSchema, layoutSchema } from "./validate";
+import type { AssistantSettings } from "../shared/agents";
+import { agentSchema, deviceSchema, layoutSchema } from "./validate";
 
 const MAX_RECENTS = 10;
 
 const DEFAULT_SETTINGS: Settings = {
   device: "pc",
   layout: { leftWidth: 320, leftCollapsed: false, bottomHeight: 260, bottomCollapsed: false },
+  assistant: { on: false, agent: null, agreed: [] },
 };
+
+const assistantSchema = z
+  .union([
+    z.object({ on: z.boolean(), agent: agentSchema.nullable(), agreed: z.array(agentSchema) }),
+    // 0.3.0은 Claude를 켰는지만 적었다
+    z.boolean().transform((on): AssistantSettings => ({ on, agent: null, agreed: on ? ["claude"] : [] })),
+  ])
+  .default(DEFAULT_SETTINGS.assistant);
 
 const fileSchema = z.object({
   version: z.literal(1),
-  settings: z.object({ device: deviceSchema, layout: layoutSchema }),
+  settings: z.object({ device: deviceSchema, layout: layoutSchema, assistant: assistantSchema }),
   recents: z.array(z.object({ dir: z.string(), openedAt: z.number() })),
 });
 type FileData = z.infer<typeof fileSchema>;

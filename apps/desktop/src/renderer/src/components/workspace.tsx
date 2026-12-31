@@ -10,20 +10,20 @@ import { TargetArea } from "./target-area";
 import { Button } from "./ui/button";
 import { ResizableGroup, ResizableHandle, ResizablePanel } from "./ui/resizable";
 
-function UncommittedWarning() {
+function ProjectNotice() {
   const project = useStore((state) => state.app.project!);
-  const dismissed = useStore((state) => state.dismissedWarningFor === project.url);
-  if (!project.originalHasUncommittedChanges || dismissed) return null;
+  const dismissed = useStore((state) => state.dismissedNoticeFor === project.url);
+  if (!project.notice || dismissed) return null;
   return (
     <div role="note" className="flex min-h-8 shrink-0 items-center gap-2 border-b bg-warning-surface px-3 text-xs">
       <TriangleAlert className="size-3.5 shrink-0 text-warning" />
-      <p>원본에 커밋하지 않은 변경이 있습니다. 이 화면은 마지막 커밋 기준이라 그 변경이 빠져 있습니다.</p>
+      <p>{project.notice}</p>
       <Button
         variant="ghost"
         size="icon"
         className="ml-auto size-6"
         aria-label="안내 닫기"
-        onClick={() => useStore.setState({ dismissedWarningFor: project.url })}
+        onClick={() => useStore.setState({ dismissedNoticeFor: project.url })}
       >
         <X />
       </Button>
@@ -62,7 +62,7 @@ export function Workspace() {
 
   return (
     <>
-      <UncommittedWarning />
+      <ProjectNotice />
       <ResizableGroup orientation="horizontal" className="min-h-0 flex-1">
         <ResizablePanel
           id="left"

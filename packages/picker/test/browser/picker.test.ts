@@ -308,3 +308,44 @@ describe("코드 수정 뒤", () => {
     await expectAll();
   });
 });
+
+describe("세부 조절", () => {
+  it("지금 모양을 재고, 미리 입혀 보고, 걷으면 원래대로다", async () => {
+    await open("/", "main button");
+    const button = page.getByRole("button", { name: "둘러보기" });
+    const box = (await button.boundingBox())!;
+    const picked = (await picker.identify({ x: box.x + 5, y: box.y + 5 }))!;
+    // min-h-11(44px)에 글자 줄 높이 20px, 테두리 1px
+    expect(picked.shape).toEqual({
+      paddingX: 20, paddingY: 11, fontSize: 14, fontWeight: 600, borderWidth: 1, radius: 12,
+      borderColor: expect.stringMatching(/^#d[0-9a-f]{5}$/), background: "#ffffff", color: expect.stringMatching(/^#1[0-9a-f]{5}$/),
+    });
+    expect(picked.borderStyle).toBe("solid");
+
+    expect(await picker.preview({ paddingX: 40, background: "#123456", radius: 9999, borderWidth: 3 })).toBe(true);
+    const css = () => button.evaluate((element) => {
+      const { paddingLeft, backgroundColor, borderTopWidth } = getComputedStyle(element);
+      return [paddingLeft, backgroundColor, borderTopWidth];
+    });
+    expect(await css()).toEqual(["40px", "rgb(18, 52, 86)", "3px"]);
+    // 미리보기 중에도 코드가 준 모양을 잰다
+    expect((await picker.measure())!.shape).toEqual(picked.shape);
+    expect(await css()).toEqual(["40px", "rgb(18, 52, 86)", "3px"]);
+    await picker.preview(null);
+    expect(await button.getAttribute("style")).toBeNull();
+    // 버튼에 걸린 전환 효과가 끝나면 원래 모양이다
+    await expect.poll(css).toEqual(["20px", "rgb(255, 255, 255)", "1px"]);
+  });
+
+  it("요소가 새로 그려져도 찾고, 다른 것으로 바뀌면 모른다고 한다", async () => {
+    await open("/", "main button");
+    const button = page.getByRole("button", { name: "둘러보기" });
+    const box = (await button.boundingBox())!;
+    await picker.identify({ x: box.x + 5, y: box.y + 5 });
+    await button.evaluate((element) => element.replaceWith(Object.assign(document.createElement("button"), { textContent: "둘러보기", style: "padding: 3px 7px; border: 0" })));
+    expect((await picker.measure())!.shape).toMatchObject({ paddingX: 7, borderWidth: 0, background: null });
+    await button.evaluate((element) => element.replaceWith(Object.assign(document.createElement("button"), { textContent: "다른 것" })));
+    expect(await picker.measure()).toBeNull();
+    expect(await picker.preview({ paddingX: 1 })).toBe(false);
+  });
+});

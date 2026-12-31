@@ -1,23 +1,16 @@
-import { appendFileSync, existsSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 import { createServer } from "node:http";
 import type { Server } from "node:http";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
-import type { RunnerEvent, Session, SessionPhase } from "@fitting-room/contract";
+import type { RunnerEvent, SessionPhase } from "@fitting-room/contract";
 import type { FittingRunner } from "@fitting-room/runner";
-import { createFakeProject, renderPage } from "./project";
+import { fillFakeProject, renderPage } from "./project";
 
 const FIRST_PORT = 46_000;
 const LAST_PORT = 46_999;
-const COMPOSE_FILES = ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"];
 
 const stepMs = () => Number(process.env["FITTING_ROOM_FAKE_STEP_MS"] ?? 700);
-
-/** 실제 Next 화면으로 하는 시험은 미리 띄운 서버의 정보를 여기에 넣는다. */
-function externalSession(): Pick<Session, "projectDir" | "url" | "pathMappings"> | null {
-  const json = process.env["FITTING_ROOM_FAKE_SESSION"];
-  return json ? (JSON.parse(json) as Pick<Session, "projectDir" | "url" | "pathMappings">) : null;
-}
 
 /** E2E가 앱이 꺼진 뒤에도 호출 순서를 확인할 수 있게 파일에 남긴다. */
 function record(event: string): void {
@@ -44,10 +37,10 @@ async function listen(server: Server): Promise<number> {
 }
 
 export function createFakeRunner(): FittingRunner {
-  const sessions = new Map<string, { server: Server; projectDir: string }>();
+  const sessions = new Map<string, { server: Server }>();
 
   const runner: FittingRunner = {
-    async open(dir, onEvent, signal) {
+    async open(dir, { onEvent, ask, signal }) {
       record("open");
       const pause = async (ms: number) => {
         await wait(ms, undefined, { signal }).catch(async (error: unknown) => {
@@ -67,43 +60,37 @@ export function createFakeRunner(): FittingRunner {
       };
       const log = (line: string, stream: "stdout" | "stderr" = "stdout"): RunnerEvent => ({ type: "log", stream, line });
 
-      await step("checking", "Git 저장소와 Compose 파일을 찾고 있습니다", [log(`$ 폴더 확인: ${dir}`)]);
-      if (!COMPOSE_FILES.some((name) => existsSync(join(dir, name)))) {
-        onEvent(log("Compose 파일 없음", "stderr"));
-        throw new Error(
-          "이 폴더에 Docker Compose 파일이 없습니다. docker-compose.yml이 있는 프로젝트 폴더를 열어 주세요.",
-        );
+      await step("checking", "프론트엔드를 찾고 있습니다", [log(`$ 폴더 확인: ${dir}`)]);
+      let projectDir = dir;
+      if (existsSync(join(dir, "apps"))) {
+        const options = ["admin", "web"].map((name) => ({ dir: join(dir, "apps", name), path: `apps/${name}`, framework: "Next.js" }));
+        const answer = await ask({ type: "frontend", options });
+        signal?.throwIfAborted();
+        projectDir = options.find((option) => option.dir === answer)!.dir;
+      } else if (!existsSync(join(dir, "package.json"))) {
+        onEvent(log("package.json 없음", "stderr"));
+        throw new Error("이 폴더에서 React 프론트엔드를 찾지 못했습니다.");
       }
-      await step("creating-worktree", "원본을 건드리지 않게 작업용 사본을 만듭니다", [
-        log("$ git worktree add --detach"),
-        log("Preparing worktree (detached HEAD 4c1f0aa)"),
-      ]);
-      await step("building", "이미지를 만들고 있습니다", [
-        log("#1 [internal] load build definition from Dockerfile"),
-        log("#5 [2/4] COPY package.json ./"),
-        log("#6 [3/4] RUN npm install"),
-        log("npm warn deprecated inflight@1.0.6", "stderr"),
-        log("#6 DONE 0.4s"),
-      ]);
-      let projectDir = "";
+      if (basename(dir).startsWith("not-installed")) {
+        throw new Error(`패키지가 설치되어 있지 않습니다. ${dir}에서 npm install을 실행한 뒤 다시 시도해 주세요.`);
+      }
       const server = createServer((request, response) => {
         response.writeHead(request.url === "/" ? 200 : 404, { "content-type": "text/html; charset=utf-8" });
         response.end(request.url === "/" ? renderPage(projectDir) : "");
       });
-      await step("starting", "화면이 응답하기를 기다립니다", [log("web-1  | ▲ Next.js"), log("web-1  | ✓ Ready in 812ms")]);
-      projectDir = createFakeProject();
+      await step("starting", "개발 서버가 화면을 띄우기를 기다립니다", [log("▲ Next.js"), log("✓ Ready in 812ms")]);
+      fillFakeProject(projectDir);
       const port = await listen(server);
       const id = `fake-${port}`;
-      sessions.set(id, { server, projectDir });
+      sessions.set(id, { server });
       onEvent({ type: "phase", phase: "ready" });
       return {
         id,
-        originalDir: dir,
         projectDir,
         url: `http://localhost:${port}`,
-        pathMappings: [{ container: "/app", project: "." }],
-        originalHasUncommittedChanges: process.env["FITTING_ROOM_FAKE_DIRTY"] === "1",
-        ...externalSession(),
+        pathMappings: [{ container: projectDir, project: "." }],
+        attached: false,
+        notice: process.env["FITTING_ROOM_FAKE_NOTICE"] ?? null,
       };
     },
 
@@ -111,11 +98,10 @@ export function createFakeRunner(): FittingRunner {
       const session = sessions.get(sessionId);
       if (!session) return;
       record("close:start");
-      if (process.env["FITTING_ROOM_FAKE_CLOSE_FAILS"] === "1") throw new Error("Docker가 응답하지 않습니다.");
+      if (process.env["FITTING_ROOM_FAKE_CLOSE_FAILS"] === "1") throw new Error("개발 서버를 끄지 못했습니다.");
       await wait(stepMs());
       session.server.closeAllConnections();
       await new Promise((resolve) => session.server.close(resolve));
-      rmSync(session.projectDir, { recursive: true, force: true });
       sessions.delete(sessionId);
       record("close:done");
     },

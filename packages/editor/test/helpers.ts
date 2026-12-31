@@ -8,6 +8,7 @@ import { afterAll } from "vitest";
 
 const require = createRequire(import.meta.url);
 const SAMPLE = path.resolve(import.meta.dirname, "../../../examples/sample-shop");
+const VUE_SAMPLE = path.resolve(import.meta.dirname, "../../../examples/sample-vue");
 const created: string[] = [];
 afterAll(() => created.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 
@@ -22,8 +23,12 @@ export function readSample(): Record<string, string> {
 export class Workspace {
   readonly dir = realpathSync(mkdtempSync(path.join(tmpdir(), "fitting-room-editor-")));
 
-  constructor(files: Record<string, string> | "sample") {
+  constructor(files: Record<string, string> | "sample" | "vue") {
     created.push(this.dir);
+    if (files === "vue") {
+      cpSync(VUE_SAMPLE, this.dir, { recursive: true, filter: (source) => !/node_modules/.test(source) });
+      return;
+    }
     if (files === "sample") {
       cpSync(SAMPLE, this.dir, { recursive: true, filter: (source) => !/node_modules|\.next/.test(source) });
     } else {

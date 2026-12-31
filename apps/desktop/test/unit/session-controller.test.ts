@@ -1,22 +1,21 @@
-import type { Analysis, EditResult, PickedElement, Session } from "@fitting-room/contract";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import type { Analysis, EditResult, PickedElement, Session, Shape, Tweaks } from "@fitting-room/contract";
+import type { Measured } from "@fitting-room/picker";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RecoveryStore } from "../../src/main/recovery-store";
 import type { Services } from "../../src/main/services";
 import { SessionController } from "../../src/main/session-controller";
-import type { AskSavePath } from "../../src/main/session-controller";
 import type { AppEvent, Settings } from "../../src/shared/ipc";
 
 const session: Session = {
   id: "s1",
-  originalDir: "/shop",
-  projectDir: "/work/shop",
+  projectDir: "/shop",
   url: "http://localhost:46001",
   pathMappings: [],
-  originalHasUncommittedChanges: false,
+  attached: false,
+  notice: null,
 };
 const picked: PickedElement = {
   tag: "button",
@@ -63,12 +62,25 @@ function setup(userData: string) {
       applied = true;
       return edit;
     }),
+    adjust: vi.fn<Services["editor"]["adjust"]>(async () => {
+      applied = true;
+      return edit;
+    }),
     undo: vi.fn<Services["editor"]["undo"]>(async () => {
       applied = false;
       return edit;
     }),
-    redo: vi.fn<Services["editor"]["redo"]>(async () => edit),
+    redo: vi.fn<Services["editor"]["redo"]>(async () => {
+      applied = true;
+      return edit;
+    }),
     changes: vi.fn(async () => (applied ? edit.files : [])),
+    edits: vi.fn(async () => (applied ? [edit] : [])),
+    revert: vi.fn<Services["editor"]["revert"]>(async () => {
+      applied = false;
+      return edit.files;
+    }),
+    forget: vi.fn(async () => undefined),
   };
   const picker = {
     install: vi.fn(async () => undefined),
@@ -77,6 +89,8 @@ function setup(userData: string) {
     highlight: vi.fn(async () => 0),
     clearHighlight: vi.fn(async () => undefined),
     identify: vi.fn(async () => picked),
+    preview: vi.fn<(tweaks: Tweaks | null) => Promise<boolean>>(async () => true),
+    measure: vi.fn<() => Promise<Measured | null>>(async () => null),
   };
   const target = {
     load: vi.fn(),
@@ -89,22 +103,22 @@ function setup(userData: string) {
   const settings: Settings = {
     device: "pc",
     layout: { leftWidth: 1, leftCollapsed: false, bottomHeight: 1, bottomCollapsed: false },
+    assistant: { on: false, agent: null, agreed: [] },
   };
-  const store = { settings, recents: [], update: vi.fn(), addRecent: vi.fn(), removeRecent: vi.fn() };
+  const store = { settings, recents: [], update: vi.fn<(patch: Partial<Settings>) => void>(), addRecent: vi.fn(), removeRecent: vi.fn() };
   const recovery = new RecoveryStore(userData);
-  const askSavePath = vi.fn<AskSavePath>(async () => null);
   const events: AppEvent[] = [];
   const style = { id: "pill", kind: "button", name: "알약", description: "", className: "", tags: [], source: { origin: "original" } } as const;
+  const assistant = { installed: vi.fn(async () => ["claude" as const]), ask: vi.fn(async () => ({ ok: true as const, ids: ["pill"], reason: "" })), cancel: vi.fn() };
   const controller = new SessionController(
-    { runner, editor, styles: [{ ...style, tags: [] }], createPicker: () => picker },
+    { runner, editor, styles: [{ ...style, tags: [] }], createPicker: () => picker, assistant },
     target,
     store,
     recovery,
     (event) => events.push(event),
-    askSavePath,
   );
   const notices = () => events.flatMap((event) => (event.type === "notice" ? [event.notice.text] : []));
-  return { controller, runner, editor, picker, target, store, recovery, askSavePath, notices };
+  return { controller, runner, editor, picker, target, store, recovery, notices, assistant, settings };
 }
 
 let context: ReturnType<typeof setup>;
@@ -121,6 +135,94 @@ async function openAndPick() {
   await vi.waitFor(() => expect(context.controller.state.selection?.analysis).toBeTruthy());
 }
 
+describe("에이전트로 찾기", () => {
+  const ask = (agent: "claude" | "codex") => context.controller.askStyles({ agent, request: "둥근 것" });
+
+  it("사용자가 켜고 동의한 에이전트에게만 묻는다", async () => {
+    await openAndPick();
+    context.store.update.mockImplementation((patch) => void Object.assign(context.settings, patch));
+    expect(await ask("claude")).toEqual({ ok: false, message: null });
+    context.controller.setAssistant({ agent: "claude", on: true });
+    expect(await ask("claude")).toMatchObject({ ok: true, ids: ["pill"] });
+    // 다른 회사로 보내는 것은 따로 켜야 한다
+    context.controller.setAgent("codex");
+    expect(await ask("codex")).toEqual({ ok: false, message: null });
+    context.controller.setAssistant({ agent: "codex", on: true });
+    expect(await ask("codex")).toMatchObject({ ok: true });
+    expect(context.settings.assistant).toEqual({ on: true, agent: "codex", agreed: ["claude", "codex"] });
+    context.controller.setAssistant({ agent: "codex", on: false });
+    expect(await ask("codex")).toEqual({ ok: false, message: null });
+    expect(context.assistant.ask).toHaveBeenCalledTimes(2);
+  });
+
+  it("끄거나 바꾸면 묻고 있던 것도 그만둔다", () => {
+    context.controller.setAssistant({ agent: "claude", on: false });
+    context.controller.setAgent("codex");
+    expect(context.assistant.cancel).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("세부 조절", () => {
+  const shape: Shape = { paddingX: 16, paddingY: 8, fontSize: 14, fontWeight: 500, borderWidth: 0, radius: 6, borderColor: "#000000", background: "#ffffff", color: "#000000" };
+  const look = { radius: 6, height: 36, fontWeight: 500, lightness: 1 };
+  const measured = (patch: Partial<Shape>): Measured => ({ shape: { ...shape, ...patch }, backdrop: "#ffffff", borderStyle: null, look });
+  const now = () => context.controller.state.selection?.picked.shape;
+
+  beforeEach(async () => {
+    context.picker.pick.mockResolvedValue({ ...picked, shape });
+    await openAndPick();
+  });
+
+  it("미리보기는 코드를 고치지 않고, 적은 값은 화면에 나타날 때까지 덮어 둔다", async () => {
+    await context.controller.previewTweaks({ paddingX: 20 });
+    expect(context.picker.preview).toHaveBeenLastCalledWith({ paddingX: 20 });
+    expect(context.editor.adjust).not.toHaveBeenCalled();
+
+    context.picker.measure.mockResolvedValue(measured({}));
+    await context.controller.adjust({ paddingX: 20 }, "instance");
+    expect(context.picker.preview).toHaveBeenLastCalledWith({ paddingX: 20 });
+    expect(now()?.paddingX).toBe(20);
+    expect(context.controller.state).toMatchObject({ canUndo: true, busy: null });
+    // 기다리는 동안 다른 값을 움직여도 앞의 값이 옛것으로 돌아가 보이지 않는다
+    await context.controller.previewTweaks({ radius: 12 });
+    expect(context.picker.preview).toHaveBeenLastCalledWith({ paddingX: 20, radius: 12 });
+    context.picker.measure.mockResolvedValue(measured({ paddingX: 20 }));
+    await vi.waitFor(() => expect(context.picker.preview).toHaveBeenLastCalledWith(null));
+    expect(now()?.paddingX).toBe(20);
+  });
+
+  it("앞의 수정이 끝나기 전에 온 조절도 버리지 않고 차례로 적는다", async () => {
+    const first = deferred<EditResult>();
+    context.editor.adjust.mockReturnValueOnce(first.promise);
+    const both = [context.controller.adjust({ paddingX: 20 }, "instance"), context.controller.adjust({ paddingX: 21 }, "instance")];
+    await Promise.resolve();
+    expect(context.editor.adjust).toHaveBeenCalledTimes(1);
+    first.resolve(edit);
+    await Promise.all(both);
+    expect(context.editor.adjust.mock.calls.map(([, , tweaks]) => tweaks)).toEqual([{ paddingX: 20 }, { paddingX: 21 }]);
+    expect(now()?.paddingX).toBe(21);
+  });
+
+  it("실패하면 미리보기를 걷고 이유를 알린다", async () => {
+    context.editor.adjust.mockRejectedValueOnce(new Error("고칠 수 없습니다."));
+    await context.controller.previewTweaks({ paddingX: 20 });
+    await context.controller.adjust({ paddingX: 20 }, "instance");
+    expect(context.picker.preview).toHaveBeenLastCalledWith(null);
+    expect(context.notices()).toContain("고칠 수 없습니다.");
+    expect(now()).toEqual(shape);
+    expect(context.controller.state.canUndo).toBe(false);
+  });
+
+  it("되돌리면 화면에서 다시 잰 값으로 바꾼다", async () => {
+    context.picker.measure.mockResolvedValue(measured({ paddingX: 20 }));
+    await context.controller.adjust({ paddingX: 20 }, "instance");
+    await context.controller.undo();
+    context.picker.measure.mockResolvedValue(measured({}));
+    await vi.waitFor(() => expect(now()?.paddingX).toBe(16));
+    await context.controller.clearSelection();
+  });
+});
+
 describe("열기와 닫기", () => {
   it("열리면 대상 화면을 띄우고 최근 목록에 넣는다", async () => {
     await context.controller.open("/shop");
@@ -130,12 +232,12 @@ describe("열기와 닫기", () => {
   });
 
   it("실패하면 멈춘 단계와 이유를 남기고 다시 시도할 수 있다", async () => {
-    context.runner.open.mockImplementationOnce(async (_dir, onEvent) => {
-      onEvent({ type: "phase", phase: "building" });
-      throw new Error("빌드 실패");
+    context.runner.open.mockImplementationOnce(async (_dir, { onEvent }) => {
+      onEvent({ type: "phase", phase: "starting" });
+      throw new Error("시작 실패");
     });
     await context.controller.open("/shop");
-    expect(context.controller.state.project).toMatchObject({ phase: "failed", failedPhase: "building", message: "빌드 실패" });
+    expect(context.controller.state.project).toMatchObject({ phase: "failed", failedPhase: "starting", message: "시작 실패" });
     await context.controller.retryOpen();
     expect(context.controller.state.project?.phase).toBe("ready");
   });
@@ -157,7 +259,7 @@ describe("열기와 닫기", () => {
   });
 
   /** 계약대로 signal이 중단되면 정리한 뒤 AbortError로 거절하는 runner */
-  const openUntilAborted: Services["runner"]["open"] = (_dir, _onEvent, signal) =>
+  const openUntilAborted: Services["runner"]["open"] = (_dir, { signal }) =>
     new Promise((_resolve, reject) => signal!.addEventListener("abort", () => reject(signal!.reason as Error)));
 
   it("여는 도중 취소하면 중단시키고 실패가 아니라 시작 화면으로 돌아간다", async () => {
@@ -171,6 +273,38 @@ describe("열기와 닫기", () => {
     expect(context.notices()).toEqual([]);
     await context.controller.open("/shop");
     expect(context.controller.state.project?.phase).toBe("ready");
+  });
+
+  it("여는 도중의 질문을 보여 주고 답을 넘긴다. 고른 폴더가 최근 목록에 남는다", async () => {
+    const question = { type: "frontend", options: [{ dir: "/repo/apps/web", path: "apps/web", framework: "Vite" }] } as const;
+    context.runner.open.mockImplementationOnce(async (_dir, { ask }) => ({ ...session, projectDir: (await ask({ ...question, options: [...question.options] }))! }));
+    const opening = context.controller.open("/repo");
+    await vi.waitFor(() => expect(context.controller.state.project?.question).toEqual(question));
+    context.controller.answerQuestion("/repo/apps/web");
+    await opening;
+    expect(context.controller.state.project).toMatchObject({ name: "web", dir: "/repo/apps/web", question: null });
+    expect(context.store.addRecent).toHaveBeenCalledWith("/repo/apps/web");
+  });
+
+  it("묻는 도중 닫으면 그만둔다", async () => {
+    context.runner.open.mockImplementationOnce(async (_dir, { ask }) => {
+      expect(await ask({ type: "frontend", options: [] })).toBeNull();
+      throw new DOMException("취소했습니다.", "AbortError");
+    });
+    void context.controller.open("/shop");
+    await vi.waitFor(() => expect(context.controller.state.project?.question).toBeTruthy());
+    await context.controller.closeProject();
+    expect(context.controller.state.project).toBeNull();
+    expect(context.notices()).toEqual([]);
+  });
+
+  it("뜬 뒤에 서버가 꺼지면 알린다", async () => {
+    context.runner.open.mockImplementationOnce(async (_dir, { onEvent }) => {
+      onEvent({ type: "exited", message: "개발 서버가 꺼졌습니다." });
+      return session;
+    });
+    await context.controller.open("/shop");
+    expect(context.notices()).toContain("개발 서버가 꺼졌습니다.");
   });
 
   it("여는 도중 종료하면 중단시키고 끝난다", async () => {
@@ -198,17 +332,17 @@ describe("열기와 닫기", () => {
     void context.controller.open("/shop");
     await vi.waitFor(() => expect(context.runner.open).toHaveBeenCalled());
     const closing = context.controller.closeProject();
-    opening.reject(new Error("컨테이너가 남았습니다."));
+    opening.reject(new Error("개발 서버가 남았습니다."));
     await closing;
     expect(context.controller.state.project).toBeNull();
-    expect(context.notices()[0]).toContain("컨테이너가 남았습니다.");
+    expect(context.notices()[0]).toContain("개발 서버가 남았습니다.");
   });
 
   it("종료는 close가 끝날 때까지 기다리고, 실패하면 다시 시도할 수 있다", async () => {
     await context.controller.open("/shop");
-    context.runner.close.mockRejectedValueOnce(new Error("Docker 응답 없음"));
+    context.runner.close.mockRejectedValueOnce(new Error("끄지 못함"));
     expect(await context.controller.shutdown()).toBe(false);
-    expect(context.controller.state.shutdown).toEqual({ status: "failed", message: "Docker 응답 없음" });
+    expect(context.controller.state.shutdown).toEqual({ status: "failed", message: "끄지 못함" });
 
     const closing = deferred<void>();
     context.runner.close.mockReturnValueOnce(closing.promise);
@@ -229,7 +363,7 @@ describe("열기와 닫기", () => {
     expect(context.runner.open).not.toHaveBeenCalled();
     cleanup.resolve({ removed: ["a", "b"] });
     await opening;
-    expect(context.notices()[0]).toContain("2개를 정리했습니다");
+    expect(context.notices()[0]).toContain("2개를 껐습니다");
   });
 });
 
@@ -237,7 +371,7 @@ describe("선택과 편집", () => {
   it("적용하면 고른 요소의 코드 위치를 새 줄로 옮긴다", async () => {
     await openAndPick();
     await context.controller.apply("pill", "instance");
-    expect(context.editor.apply).toHaveBeenCalledWith("/work/shop", picked, "pill", "instance");
+    expect(context.editor.apply).toHaveBeenCalledWith("/shop", picked, "pill", "instance");
     const { state } = context.controller;
     expect(state.selection?.picked.chain[0]?.location?.line).toBe(3);
     expect(state).toMatchObject({ canUndo: true, canRedo: false, busy: null });
@@ -307,7 +441,7 @@ describe("실제 picker의 결과", () => {
   it("더 바깥쪽을 모르면 아는 데까지만 편집기에 넘긴다", async () => {
     await pickChain(1, 2, null, 4);
     const sent = { ...picked, chain: [1, 2].map((line) => ({ name: "Button", location: at(line) })) };
-    expect(context.editor.analyze).toHaveBeenCalledWith("/work/shop", sent);
+    expect(context.editor.analyze).toHaveBeenCalledWith("/shop", sent);
   });
 
   it("한 단계뿐인 결과는 그대로 분석한다", async () => {
@@ -349,9 +483,9 @@ describe("실제 picker의 결과", () => {
 
 describe("종료", () => {
   it("앱이 모르는 세션까지 closeAll로 정리하고, 그것이 실패하면 알린다", async () => {
-    context.runner.closeAll.mockRejectedValueOnce(new Error("컨테이너가 남았습니다."));
+    context.runner.closeAll.mockRejectedValueOnce(new Error("개발 서버가 남았습니다."));
     expect(await context.controller.shutdown()).toBe(false);
-    expect(context.controller.state.shutdown).toEqual({ status: "failed", message: "컨테이너가 남았습니다." });
+    expect(context.controller.state.shutdown).toEqual({ status: "failed", message: "개발 서버가 남았습니다." });
     expect(await context.controller.shutdown()).toBe(true);
     expect(context.runner.closeAll).toHaveBeenCalledTimes(2);
   });
@@ -364,7 +498,7 @@ describe("종료", () => {
 
   it("취소하다 정리에 실패한 이유는 runner가 보낸 이벤트로 알린다", async () => {
     context.runner.open.mockImplementationOnce(
-      (_dir, onEvent, signal) =>
+      (_dir, { onEvent, signal }) =>
         new Promise((_resolve, reject) =>
           signal!.addEventListener("abort", () => {
             onEvent({ type: "phase", phase: "failed", message: "다 지우지 못했습니다." });
@@ -380,9 +514,9 @@ describe("종료", () => {
   });
 
   it("실패한 명령의 원래 출력은 로그에 겹치지 않게 남긴다", async () => {
-    context.runner.open.mockImplementationOnce(async (_dir, onEvent) => {
+    context.runner.open.mockImplementationOnce(async (_dir, { onEvent }) => {
       onEvent({ type: "log", stream: "stderr", line: "한 줄" });
-      throw Object.assign(new Error("빌드 실패"), { detail: "한 줄\n두 줄\n" });
+      throw Object.assign(new Error("시작 실패"), { detail: "한 줄\n두 줄\n" });
     });
     await context.controller.open("/shop");
     expect(context.controller.logs.map((item) => item.line)).toEqual(["한 줄", "두 줄"]);
@@ -390,15 +524,10 @@ describe("종료", () => {
 });
 
 describe("변경 보호", () => {
-  let dir: string;
   beforeEach(async () => {
-    dir = mkdtempSync(join(tmpdir(), "fitting-room-guard-"));
-    execFileSync("git", ["init", "-q", dir]);
-    context.runner.open.mockResolvedValue({ ...session, originalDir: dir });
     await openAndPick();
     await context.controller.apply("pill", "instance");
   });
-  afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
   const asked = () => vi.waitFor(() => expect(context.controller.state.closePrompt).toMatchObject({ fileCount: 1 }));
 
@@ -411,42 +540,38 @@ describe("변경 보호", () => {
     expect(context.controller.state).toMatchObject({ closePrompt: null, project: { phase: "ready" } });
   });
 
-  it("저장하지 않고 닫기를 고르면 닫고 다른 프로젝트를 연다", async () => {
+  it("그대로 두고 닫기를 고르면 되돌리지 않고 닫은 뒤 다른 프로젝트를 연다", async () => {
     const opening = context.controller.open("/other");
     await asked();
     expect(context.controller.state.closePrompt?.reason).toBe("open");
     expect(context.runner.open).toHaveBeenCalledTimes(1);
-    context.controller.answerClosePrompt("discard");
+    context.controller.answerClosePrompt("keep");
     await opening;
+    expect(context.editor.revert).not.toHaveBeenCalled();
+    expect(context.editor.forget).toHaveBeenCalledWith("/shop");
     expect(context.runner.close).toHaveBeenCalledTimes(1);
     expect(context.runner.open).toHaveBeenCalledTimes(2);
   });
 
-  it("저장하고 닫기는 파일을 다 쓴 뒤에 닫는다", async () => {
-    const file = join(dir, "shop.patch");
-    context.askSavePath.mockResolvedValueOnce(file);
-    context.runner.close.mockImplementationOnce(async () => expect(existsSync(file)).toBe(true));
+  it("되돌리고 닫기는 다 되돌린 뒤에 닫는다", async () => {
     const closing = context.controller.closeProject();
     await asked();
-    context.controller.answerClosePrompt("save");
+    context.controller.answerClosePrompt("revert");
     await closing;
-    expect(context.askSavePath).toHaveBeenCalledWith("shop-fitting-room.patch");
-    expect(readFileSync(file, "utf8")).toContain("+0\n");
+    expect(context.editor.revert).toHaveBeenCalledWith("/shop", [edit]);
+    expect(context.editor.revert.mock.invocationCallOrder[0]).toBeLessThan(context.runner.close.mock.invocationCallOrder[0]!);
     expect(context.controller.state.project).toBeNull();
   });
 
-  it.each([
-    ["저장 창을 취소하면", null],
-    ["저장이 실패하면", "/없는/폴더/shop.patch"],
-  ])("%s 닫지 않는다", async (_name, path) => {
-    context.askSavePath.mockResolvedValueOnce(path);
+  it("되돌리지 못하면 이유를 알리고 닫지 않는다", async () => {
+    context.editor.revert.mockRejectedValueOnce(new Error("같은 줄을 고쳤습니다."));
     const closing = context.controller.closeProject();
     await asked();
-    context.controller.answerClosePrompt("save");
+    context.controller.answerClosePrompt("revert");
     await closing;
     expect(context.runner.close).not.toHaveBeenCalled();
-    expect(context.controller.state).toMatchObject({ closePrompt: null, project: { phase: "ready" } });
-    expect(context.notices().some((text) => text.includes("저장하지 못했습니다"))).toBe(path !== null);
+    expect(context.controller.state).toMatchObject({ closePrompt: null, canUndo: true, project: { phase: "ready" } });
+    expect(context.notices()).toContain("되돌리지 못했습니다. 같은 줄을 고쳤습니다.");
   });
 
   it("변경을 읽지 못해도 적용한 적이 있으면 묻는다", async () => {
@@ -464,23 +589,21 @@ describe("변경 보호", () => {
     expect(await context.controller.confirmClose("quit")).toBe(true);
   });
 
-  describe("복구본", () => {
+  describe("갑자기 꺼질 때를 대비한 기록", () => {
     /** 앱이 다시 켜졌을 때 보이는 것 */
     const nextLaunch = () => setup(userData);
 
     it("적용할 때마다 남기고, 전부 되돌리면 지우고, 다시 적용하면 또 남긴다", async () => {
       const [item] = context.recovery.list();
-      expect(item).toMatchObject({ originalDir: dir, fileCount: 1 });
-      expect(context.recovery.read(item!.id).patch).toContain("+0\n");
+      expect(item).toMatchObject({ projectDir: "/shop", fileCount: 1 });
+      expect(context.recovery.read(item!.id).edits).toEqual([edit]);
       await context.controller.undo();
       expect(context.recovery.list()).toEqual([]);
-      context.editor.changes.mockResolvedValue(edit.files);
       await context.controller.redo();
       expect(context.recovery.list()).toHaveLength(1);
     });
 
-    it.each(["save", "discard"] as const)("닫을 때 %s를 고르면 지운다", async (decision) => {
-      context.askSavePath.mockResolvedValueOnce(join(dir, "a.patch"));
+    it.each(["keep", "revert"] as const)("닫을 때 %s를 고르면 지운다", async (decision) => {
       const closing = context.controller.closeProject();
       await asked();
       expect(context.recovery.list()).toHaveLength(1);
@@ -489,47 +612,42 @@ describe("변경 보호", () => {
       expect(context.recovery.list()).toEqual([]);
     });
 
-    it("앱을 끌 때 저장하지 않기로 했으면 정리에 실패해도 다시 묻지 않는다", async () => {
-      context.runner.close.mockRejectedValue(new Error("Docker 응답 없음"));
+    it("앱을 끌 때 그대로 두기로 했으면 정리에 실패해도 다시 묻지 않는다", async () => {
+      context.runner.close.mockRejectedValue(new Error("끄지 못함"));
       expect(await context.controller.shutdown()).toBe(false);
       expect(nextLaunch().controller.state.recoveries).toEqual([]);
     });
 
-    it("다음 실행에서 git apply로 적용되는 파일로 저장하고, 저장한 뒤에 지운다", async () => {
+    it("다음 실행에서 되돌리고, 실패하면 기록을 남긴다", async () => {
       const next = nextLaunch();
       const { id } = next.controller.state.recoveries[0]!;
-      await next.controller.saveRecovery(id);
-      next.askSavePath.mockResolvedValueOnce("/없는/폴더/a.patch");
-      await next.controller.saveRecovery(id);
-      expect(next.notices()[0]).toContain("저장하지 못했습니다");
+      next.editor.revert.mockRejectedValueOnce(new Error("같은 줄을 고쳤습니다."));
+      await next.controller.revertRecovery(id);
+      expect(next.notices()[0]).toContain("되돌리지 못했습니다");
       expect(next.recovery.list()).toHaveLength(1);
 
-      const file = join(dir, "a.patch");
-      next.askSavePath.mockResolvedValueOnce(file);
-      await next.controller.saveRecovery(id);
+      await next.controller.revertRecovery(id);
+      expect(next.editor.revert).toHaveBeenLastCalledWith("/shop", [edit]);
       expect(next.controller.state.recoveries).toEqual([]);
       expect(next.recovery.list()).toEqual([]);
-      writeFileSync(join(dir, "a.tsx"), edit.files[0]!.before);
-      execFileSync("git", ["apply", file], { cwd: dir });
-      expect(readFileSync(join(dir, "a.tsx"), "utf8")).toBe(edit.files[0]!.after);
     });
 
-    it("버리면 지우고, 다른 프로젝트를 열고 닫아도 버리기 전에는 남는다", async () => {
+    it("그대로 두면 기록만 지우고, 고르기 전에는 다른 프로젝트를 열고 닫아도 남는다", async () => {
       const next = nextLaunch();
       await next.controller.open("/other");
       await next.controller.closeProject();
       expect(next.recovery.list()).toHaveLength(1);
       next.controller.discardRecovery(next.controller.state.recoveries[0]!.id);
       expect(next.recovery.list()).toEqual([]);
+      expect(next.editor.revert).not.toHaveBeenCalled();
     });
 
     it("남기지 못하면 알리고, 깨진 파일은 건너뛰되 지우지 않는다", async () => {
       rmSync(join(userData, "recovery"), { recursive: true });
       writeFileSync(join(userData, "recovery"), "");
       await context.controller.undo();
-      context.editor.changes.mockResolvedValue(edit.files);
       await context.controller.redo();
-      expect(context.notices().some((text) => text.includes("복구본을 남기지 못했습니다"))).toBe(true);
+      expect(context.notices().some((text) => text.includes("기록을 남기지 못했습니다"))).toBe(true);
 
       rmSync(join(userData, "recovery"));
       mkdirSync(join(userData, "recovery"));

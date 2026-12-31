@@ -1,15 +1,18 @@
 /// <reference lib="dom" />
 /// <reference lib="dom.iterable" />
-import type { Point, RawPick, RawScan, PollResult, ChunkLine } from "./types";
+import type { Tweaks } from "@fitting-room/contract";
+import type { Point, RawMeasure, RawPick, Spot, RawScan, PollResult, ChunkLine, VueLevel } from "./types";
 
 export interface PageApi {
   start(id: string): void;
   poll(id: string): PollResult;
   cancel(id?: string): void;
   identify(point: Point): RawPick | null;
+  preview(spot: Spot, tweaks: Tweaks | null): boolean;
+  measure(spot: Spot): RawMeasure | null;
   /** 늦게 설치돼 다시 그리는 중이면 끝날 때까지 기다린다 */
   ready(): Promise<void>;
-  /** 화면의 모든 React 요소가 어떤 스택에서 만들어졌는지 모은다 */
+  /** 화면의 모든 요소가 어떤 스택에서 만들어졌는지 모은다 */
   scan(): RawScan;
   show(scanId: number, stackIds: number[]): number;
   clear(): void;
@@ -105,7 +108,164 @@ export function installPage(globalName: string): void {
     return known;
   };
 
+  // ── Vue 정보 읽기 ──────────────────────────────────
+  interface VueTree {
+    parents: Map<AnyRecord, { parent: AnyRecord; siblings: AnyRecord[] }>;
+    nodes: Map<Element, AnyRecord>;
+    /** 미리 만든 HTML 조각. 맨 위 노드마다 몇 번째인지 적는다 */
+    statics: Map<Node, { vnode: AnyRecord; index: number }>;
+  }
+  let vueTree: VueTree | null = null;
+  /** 화면이 바뀌면 달라지므로 한 번의 작업 동안만 쓴다 */
+  const forgetVue = () => {
+    vueTree = null;
+  };
+  const kindOf = (vnode: AnyRecord): string => {
+    const type = vnode.type;
+    if (typeof type === "string") return `e:${type}`;
+    const symbol = typeof type === "symbol" ? type.description : undefined;
+    if (symbol === undefined) return "x";
+    return symbol === "v-fgt" ? "f" : symbol === "v-txt" ? "t" : symbol === "v-stc" ? "s" : "c";
+  };
+  const staticNodes = (vnode: AnyRecord): Node[] => {
+    const nodes: Node[] = [];
+    for (let node: Node | null = vnode.el; node; node = node.nextSibling) {
+      nodes.push(node);
+      if (node === vnode.anchor) break;
+    }
+    return nodes;
+  };
+  const vueRoots = (): AnyRecord[] =>
+    [...document.querySelectorAll("*")].flatMap((element) => {
+      const root = (element as unknown as AnyRecord)._vnode;
+      return (element as unknown as AnyRecord).__vue_app__ && root ? [root] : [];
+    });
+  const readVue = (): VueTree => {
+    if (vueTree) return vueTree;
+    const tree: VueTree = { parents: new Map(), nodes: new Map(), statics: new Map() };
+    const queue: AnyRecord[] = vueRoots();
+    const add = (parent: AnyRecord, siblings: unknown[]) => {
+      const list = siblings.filter(isObject) as AnyRecord[];
+      for (const child of list) {
+        if (tree.parents.has(child)) continue;
+        tree.parents.set(child, { parent, siblings: list });
+        queue.push(child);
+      }
+    };
+    for (let vnode = queue.pop(); vnode; vnode = queue.pop()) {
+      if (kindOf(vnode) === "s") staticNodes(vnode).forEach((node, index) => tree.statics.set(node, { vnode: vnode!, index }));
+      if (typeof vnode.type === "string" && vnode.el) tree.nodes.set(vnode.el, vnode);
+      if (Array.isArray(vnode.children)) add(vnode, vnode.children);
+      if (vnode.component?.subTree) add(vnode, [vnode.component.subTree]);
+      if (vnode.suspense?.activeBranch) add(vnode, [vnode.suspense.activeBranch]);
+    }
+    vueTree = tree;
+    return tree;
+  };
+  const domCode = (node: Node): string =>
+    node instanceof Element ? `e:${node.localName}` : node.nodeType === Node.TEXT_NODE ? "t" : "c";
+
+  /** vnode에서 owner의 템플릿 맨 위까지, 층마다 형제들이 어떤 모양인지 적는다 */
+  const levelsOf = (start: AnyRecord, owner: AnyRecord, inStatic: Node | null): VueLevel[] | null => {
+    const { parents, statics } = readVue();
+    const isOwn = (vnode: AnyRecord) => !vnode.ctx || vnode.ctx === owner;
+    const levels: VueLevel[] = [];
+    let offset = 0;
+    if (inStatic) {
+      let node = inStatic;
+      while (!statics.has(node)) {
+        const parent = node.parentNode;
+        if (!parent) return null;
+        const list = [...parent.childNodes];
+        levels.unshift({ items: list.map(domCode), index: list.indexOf(node as ChildNode), key: null, slot: null });
+        node = parent;
+      }
+      offset = statics.get(node)!.index;
+    }
+    let current = start;
+    for (let count = 0; count < 500; count++) {
+      const isRoot = current === owner.subTree;
+      const link = parents.get(current);
+      if (!isRoot && !link) return null;
+      const siblings = isRoot ? [current] : link!.siblings.filter(isOwn);
+      const items: string[] = [];
+      let index = 0;
+      for (const sibling of siblings) {
+        if (sibling === current) index = items.length + offset;
+        if (kindOf(sibling) === "s") items.push(...staticNodes(sibling).map(domCode));
+        else items.push(kindOf(sibling));
+      }
+      offset = 0;
+      const parent = link?.parent;
+      const slot = !isRoot && parent && kindOf(parent) === "f" && !isOwn(parent) && typeof parent.key === "string" ? parent.key : null;
+      const key = typeof current.key === "string" || typeof current.key === "number" ? current.key : null;
+      levels.unshift(items.length > 60 ? { items: null, item: items[index]!, index, key, slot } : { items, index, key, slot });
+      if (isRoot) return levels;
+      let next: AnyRecord | undefined = parent;
+      while (next && !isOwn(next)) next = parents.get(next)?.parent;
+      if (!next) return null;
+      current = next;
+    }
+    return null;
+  };
+
+  /** 템플릿을 그린 컴포넌트. 미리 만들어 둔 노드에는 적혀 있지 않아 옆이나 위에서 찾는다 */
+  const vueOwner = (vnode: AnyRecord): AnyRecord | null => {
+    const { parents } = readVue();
+    for (let current: AnyRecord | undefined = vnode; current; ) {
+      if (current.ctx) return current.ctx;
+      const link = parents.get(current);
+      const near = link?.siblings.find((sibling) => sibling.ctx);
+      if (near) return near.ctx;
+      if (link?.parent.component?.subTree === current) return link.parent.component;
+      // slot의 내용을 누가 넘겼는지는 알 수 없다
+      if (link && kindOf(link.parent) === "f" && typeof link.parent.key === "string") return null;
+      current = link?.parent;
+    }
+    return null;
+  };
+  const vueName = (instance: AnyRecord): string => {
+    const { name, __name, __file } = instance.type ?? {};
+    return name || __name || /([^/\\]+)\.\w+$/.exec(__file ?? "")?.[1] || "Anonymous";
+  };
+
+  const vueHops = (element: Element): Hop[] => {
+    if (!(element as unknown as AnyRecord).__vueParentComponent && !document.querySelector("[data-v-app]")) return [];
+    const { nodes, statics } = readVue();
+    let vnode = nodes.get(element) ?? null;
+    let inStatic: Node | null = null;
+    if (!vnode) {
+      let node: Node | null = element;
+      while (node && !statics.has(node) && !nodes.has(node as Element)) node = node.parentNode;
+      vnode = (node && statics.get(node)?.vnode) ?? null;
+      inStatic = element;
+    }
+    if (!vnode) return [];
+    const encode = (at: AnyRecord, owner: AnyRecord | null, within: Node | null): string => {
+      const file = owner?.type?.__file;
+      if (!owner || !file || /[\\/]node_modules[\\/]/.test(file)) {
+        // 라이브러리가 그린 맨 바깥 요소만 사용자가 쓴 태그와 같은 것으로 본다
+        const outermost = !within && owner && owner.subTree?.el === element;
+        return `vue:${JSON.stringify(outermost || at !== vnode ? { library: true } : {})}`;
+      }
+      return `vue:${JSON.stringify({ file, levels: levelsOf(at, owner, within) ?? undefined })}`;
+    };
+    let instance = vueOwner(vnode);
+    const hops: Hop[] = [{ owner: vnode.el ?? vnode, name: element.localName, stack: encode(vnode, instance, inStatic) }];
+    while (instance?.vnode && hops.length < 60) {
+      const outer = instance.vnode.ctx ?? null;
+      if (!outer) {
+        hops.push({ owner: instance, name: vueName(instance), stack: 'vue:{"library":true}' });
+        break;
+      }
+      hops.push({ owner: instance, name: vueName(instance), stack: encode(instance.vnode, outer, null) });
+      instance = outer;
+    }
+    return hops;
+  };
+
   const hopsOf = (element: Element): Hop[] => {
+    if (!fiberOf(element)) return vueHops(element);
     const hops: Hop[] = [];
     const seen = new Set<object>();
     let node = fiberOf(element);
@@ -139,7 +299,7 @@ export function installPage(globalName: string): void {
 
   const parentWithFiber = (element: Element): Element | null => {
     let parent = element.parentElement;
-    while (parent && !fiberOf(parent)) parent = parent.parentElement;
+    while (parent && !fiberOf(parent) && !readVue().nodes.has(parent)) parent = parent.parentElement;
     return parent;
   };
 
@@ -155,21 +315,141 @@ export function installPage(globalName: string): void {
     return names;
   };
 
+  const GRADIENT = /gradient\(.*?((?:rgba?|oklch|oklab|lab|lch|color)\([^)]*\)|#[0-9a-f]+)/;
+  const canvas = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  /** oklch처럼 어떤 방식으로 적힌 색이든, 앞의 색 위에 차례로 겹쳐 놓았을 때의 색으로 읽는다 */
+  const paint = (...colors: string[]): [number, number, number] => {
+    if (!canvas) return [255, 255, 255];
+    for (const color of ["#fff", ...colors]) {
+      canvas.fillStyle = color;
+      canvas.fillRect(0, 0, 1, 1);
+    }
+    const [r, g, b] = canvas.getImageData(0, 0, 1, 1).data;
+    return [r!, g!, b!];
+  };
+  const hex = (rgb: number[]) => `#${rgb.map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+  // 그라데이션이면 첫 색으로 본다
+  const fillOf = (style: CSSStyleDeclaration) => GRADIENT.exec(style.backgroundImage)?.[1] ?? style.backgroundColor;
+  const isClear = (color: string) => /^(transparent|rgba\(.*, 0\)|.*\/ 0\))$/.test(color);
+
+  // ── 미리보기 ────────────────────────────────────────
+  const spotOf = (element: Element): Spot => {
+    const path: number[] = [];
+    for (let at = element; at !== document.body && at.parentElement; at = at.parentElement) path.unshift([...at.parentElement.children].indexOf(at));
+    return { path, tag: element.tagName, text: (element.textContent ?? "").trim() };
+  };
+  let last: Element | null = null;
+  const findSpot = ({ path, tag, text }: Spot): HTMLElement | null => {
+    // 컴포넌트가 새로 그려지면 요소가 바뀐다. 자리와 글자가 같을 때만 같은 것으로 본다
+    if (!last?.isConnected) {
+      let at: Element | undefined = document.body;
+      for (const index of path) at = at?.children[index];
+      last = at?.tagName === tag && (at.textContent ?? "").trim() === text ? at : null;
+    }
+    return last as HTMLElement | null;
+  };
+
+  type Inline = { element: HTMLElement; saved: [string, string, string][]; css: Record<string, string> };
+  let previewing: Inline | null = null;
+  const dress = (element: HTMLElement, css: Record<string, string>): Inline => {
+    const saved = Object.keys(css).map((key): Inline["saved"][number] => [key, element.style.getPropertyValue(key), element.style.getPropertyPriority(key)]);
+    for (const key in css) element.style.setProperty(key, css[key]!, "important");
+    return { element, saved, css };
+  };
+  const undress = ({ element, saved }: Inline) => {
+    for (const [key, value, priority] of saved) {
+      if (value) element.style.setProperty(key, value, priority);
+      else element.style.removeProperty(key);
+    }
+    if (element.getAttribute("style") === "") element.removeAttribute("style");
+  };
+
+  const measure = (element: HTMLElement): RawMeasure => {
+    const worn = previewing?.element === element ? previewing : null;
+    if (worn) undress(worn);
+    // 바뀌는 도중의 값이 아니라 다 바뀐 값을 읽는다
+    const still = dress(element, { transition: "none", animation: "none" });
+    const style = getComputedStyle(element);
+    const px = (value: string) => Number.parseFloat(value) || 0;
+    const rect = element.getBoundingClientRect();
+    const height = element.offsetHeight || rect.height;
+    const width = element.offsetWidth || rect.width;
+    const rounded = px(style.borderTopLeftRadius) * (style.borderTopLeftRadius.includes("%") ? Math.min(width, height) / 100 : 1);
+    const borderStyle = style.borderTopStyle === "none" || style.borderTopStyle === "hidden" ? null : style.borderTopStyle;
+
+    let paddingY = (px(style.paddingTop) + px(style.paddingBottom)) / 2;
+    if (style.display !== "inline" && element.offsetHeight) {
+      const bare = dress(element, { height: "auto", "min-height": "0", "padding-block": "0", "align-self": "flex-start" });
+      paddingY = Math.max(0, (height - element.offsetHeight) / 2);
+      undress(bare);
+    }
+    let behind = "#fff";
+    for (let at = element.parentElement; at; at = at.parentElement) {
+      const fill = fillOf(getComputedStyle(at));
+      if (isClear(fill)) continue;
+      behind = fill;
+      break;
+    }
+    const fill = fillOf(style);
+    const result: RawMeasure = {
+      shape: {
+        paddingX: Math.round((px(style.paddingLeft) + px(style.paddingRight)) / 2),
+        paddingY: Math.round(paddingY),
+        fontSize: Math.round(px(style.fontSize)),
+        fontWeight: Math.min(900, Math.max(100, Math.round(px(style.fontWeight) / 100) * 100)),
+        // 화면을 줄여 보면 브라우저가 두께를 픽셀에 맞춰 내림한다
+        borderWidth: borderStyle ? Math.ceil(px(style.borderTopWidth) - 0.01) : 0,
+        radius: rounded > 0 && rounded >= Math.min(width, height) / 2 ? 9999 : Math.round(rounded),
+        borderColor: hex(paint(behind, fill, style.borderTopColor)),
+        background: isClear(fill) ? null : hex(paint(behind, fill)),
+        color: hex(paint(behind, fill, style.color)),
+      },
+      backdrop: hex(paint(behind)),
+      borderStyle,
+      height,
+      radius: rounded,
+      rgb: paint(fill),
+    };
+    undress(still);
+    if (worn) previewing = dress(element, worn.css);
+    return result;
+  };
+
+  const tweakCss = (element: HTMLElement, tweaks: Tweaks): Record<string, string> => {
+    const css: Record<string, string> = { transition: "none" };
+    if (tweaks.paddingX !== undefined) css["padding-inline"] = `${tweaks.paddingX}px`;
+    if (tweaks.paddingY !== undefined) Object.assign(css, { height: "auto", "min-height": "0", "padding-block": `${tweaks.paddingY}px` });
+    if (tweaks.fontSize !== undefined) css["font-size"] = `${tweaks.fontSize}px`;
+    if (tweaks.fontWeight !== undefined) css["font-weight"] = String(tweaks.fontWeight);
+    if (tweaks.radius !== undefined) css["border-radius"] = `${tweaks.radius}px`;
+    if (tweaks.borderWidth !== undefined) {
+      if (/^(none|hidden)$/.test(getComputedStyle(element).borderTopStyle)) css["border-style"] = "solid";
+      css["border-width"] = `${tweaks.borderWidth}px`;
+    }
+    if (tweaks.borderColor !== undefined) css["border-color"] = tweaks.borderColor;
+    if (tweaks.background !== undefined) Object.assign(css, { "background-image": "none", "background-color": tweaks.background });
+    if (tweaks.color !== undefined) css.color = tweaks.color;
+    return css;
+  };
+
   const describe = (element: Element): RawPick => {
     flushWaiting();
+    forgetVue();
     const rect = element.getBoundingClientRect();
     const style = getComputedStyle(element);
     const hops = hopsOf(element);
     const text = (element.textContent || element.getAttribute("aria-label") ||
       (element as HTMLInputElement).value || (element as HTMLInputElement).placeholder || "");
     const px = (value: string) => Number.parseFloat(value) || 0;
-    const isTransparent = /^(transparent|rgba\(.*, 0\)|.*\/ 0\))$/.test(style.backgroundColor);
+    last = element;
     return {
       tag: element.tagName.toLowerCase(),
       text: String(text).replace(/\s+/g, " ").trim().slice(0, 200),
       className: element.getAttribute("class") ?? "",
       rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
       hops: hops.map(({ name, stack }) => ({ name, stack })),
+      spot: spotOf(element),
+      measure: measure(element as HTMLElement),
       features: {
         role: element.getAttribute("role"),
         inputType: element.tagName === "INPUT" ? (element as HTMLInputElement).type : null,
@@ -177,7 +457,7 @@ export function installPage(globalName: string): void {
         editable: (element as HTMLElement).isContentEditable === true,
         components: rootComponentsOf(element, hops),
         childElements: element.childElementCount,
-        filled: !isTransparent || style.backgroundImage !== "none",
+        filled: !isClear(style.backgroundColor) || style.backgroundImage !== "none",
         bordered: px(style.borderTopWidth) > 0 && px(style.borderLeftWidth) > 0 && style.borderTopStyle !== "none",
         shadow: style.boxShadow !== "none" && !/^(rgba\(0, 0, 0, 0\) 0px 0px 0px 0px(, )?)+$/.test(style.boxShadow),
         radius: px(style.borderTopLeftRadius),
@@ -266,6 +546,7 @@ export function installPage(globalName: string): void {
   };
 
   const labelText = (element: Element): string => {
+    forgetVue();
     const hops = hopsOf(element);
     const component = rootComponentsOf(element, hops)[0];
     const tag = element.tagName.toLowerCase();
@@ -405,8 +686,20 @@ export function installPage(globalName: string): void {
       const element = elementAt(point);
       return element ? describe(element) : null;
     },
+    preview(spot, tweaks) {
+      if (previewing) undress(previewing);
+      previewing = null;
+      const element = findSpot(spot);
+      if (element && tweaks) previewing = dress(element, tweakCss(element, tweaks));
+      return element !== null;
+    },
+    measure(spot) {
+      const element = findSpot(spot);
+      return element && measure(element);
+    },
     scan() {
       flushWaiting();
+      forgetVue();
       const ids = new Map<string, number>();
       const items: NonNullable<typeof scanned>["items"] = [];
       for (const element of document.querySelectorAll("body *")) {

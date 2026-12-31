@@ -21,7 +21,7 @@ export function ShutdownScreen() {
       {!failed && <LoaderCircle className="mb-1 size-5 animate-spin text-primary motion-reduce:animate-none" />}
       <h1 className="text-base font-semibold">{failed ? "정리하지 못했습니다" : "정리 중"}</h1>
       <p className="max-w-md text-muted-foreground">
-        {shutdown.message ?? "실행 환경과 작업용 사본을 지우고 있습니다. 끝나면 앱이 꺼집니다."}
+        {shutdown.message ?? "앱이 띄운 개발 서버를 끄고 있습니다. 끝나면 앱이 꺼집니다."}
       </p>
       {(failed || slow) && (
         <>

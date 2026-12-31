@@ -1,1 +1,28 @@
-{"name":"@fitting-room/editor","version":"0.0.0","private":true,"type":"module","exports":{".":"./src/index.ts"},"scripts":{"typecheck":"tsc -p .","test":"vitest run --passWithNoTests"},"dependencies":{"@babel/parser":"^8.1.9","@fitting-room/catalog":"workspace:*","@fitting-room/contract":"workspace:*","get-tsconfig":"^4.14.8","recast":"^0.25.3","tailwind-merge":"^3.7.3"},"devDependencies":{"@types/react":"^19.3.4","class-variance-authority":"^0.7.1","tailwindcss":"^4.3.5"}}
+{
+  "name": "@fitting-room/editor",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@babel/parser": "^8.1.9",
+    "@fitting-room/catalog": "workspace:*",
+    "@fitting-room/contract": "workspace:*",
+    "@vue/compiler-dom": "^3.5.48",
+    "diff": "^9.0.0",
+    "get-tsconfig": "^4.14.8",
+    "recast": "^0.25.3",
+    "tailwind-merge": "^3.7.3"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.4",
+    "class-variance-authority": "^0.7.1",
+    "tailwindcss": "^4.3.5"
+  }
+}

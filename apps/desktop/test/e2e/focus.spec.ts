@@ -25,6 +25,11 @@ test("키보드만으로 열고, 고르고, 적용하고, 되돌린다", async (
   await page.keyboard.press("ArrowDown");
   await expect(inspector.getByRole("radio", { name: /같은 종류 전부/ })).toBeChecked();
   await page.keyboard.press("Tab");
+  await expect(inspector.getByRole("button", { name: /^세부 조절/ })).toBeFocused();
+  // 조건 묶음은 Tab으로 하나씩만 거친다.
+  await page.keyboard.press("Tab");
+  await expect(inspector.getByRole("textbox", { name: "스타일 이름" })).toBeFocused();
+  for (let index = 0; index < 4; index += 1) await page.keyboard.press("Tab");
   await expect(inspector.getByRole("button", { name: "잉크 외곽선 적용" })).toBeFocused();
   await page.keyboard.press("Enter");
   await expect.poll(() => app.inTarget("document.querySelectorAll('.rounded-none').length")).toBe(2);
@@ -74,9 +79,9 @@ test("닫기 확인은 '계속 작업'에 초점이 있고, Enter와 Esc 모두 
   const { page } = app;
   await app.pick("둘러보기");
   await app.applyStyle("알약");
-  await expect(page.getByRole("button", { name: "패치 저장" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "되돌리기" })).toBeEnabled();
 
-  const prompt = page.getByRole("alertdialog", { name: "적용한 변경을 저장할까요?" });
+  const prompt = page.getByRole("alertdialog", { name: "바꾼 코드를 그대로 둘까요?" });
   for (const key of ["Enter", "Escape"]) {
     await app.electron.evaluate(({ app: electronApp }) => electronApp.quit());
     await expect(prompt.getByRole("button", { name: "계속 작업" })).toBeFocused();

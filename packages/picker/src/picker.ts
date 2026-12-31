@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { PickedElement } from "@fitting-room/contract";
+import { lightnessOf } from "@fitting-room/contract";
 import { classify } from "./kind";
 import { installPage, PAGE_GLOBAL, type PageApi } from "./page";
-import { createResolver } from "./resolver";
-import type { Picker, PickerOptions, PollResult, RawPick } from "./types";
+import { createResolver, type StackResult } from "./resolver";
+import type { Measured, Picker, PickerOptions, PollResult, RawMeasure, RawPick, Spot } from "./types";
+import { resolveVue, VUE_PREFIX } from "./vue";
 
 const POLL_MS = 60;
 const RELOAD_LIMIT_MS = 15_000;
@@ -13,7 +15,14 @@ const INSTALL = `(() => { const __name = (value) => value; (${installPage.toStri
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export function createPicker({ evaluate, url, pathMappings }: PickerOptions): Picker {
+const toMeasured = ({ shape, backdrop, borderStyle, height, radius, rgb }: RawMeasure): Measured => ({
+  shape,
+  backdrop,
+  borderStyle,
+  look: { radius: Math.round(Math.min(radius, height / 2)), height: Math.round(height), fontWeight: shape.fontWeight, lightness: lightnessOf(rgb) },
+});
+
+export function createPicker({ evaluate, url, pathMappings, readSource }: PickerOptions): Picker {
   async function call<Name extends keyof PageApi>(
     name: Name,
     ...args: Parameters<PageApi[Name]>
@@ -22,13 +31,31 @@ export function createPicker({ evaluate, url, pathMappings }: PickerOptions): Pi
     return (await evaluate(code)) as Awaited<ReturnType<PageApi[Name]>>;
   }
 
-  const resolveStacks = createResolver({
+  const resolveReact = createResolver({
     url,
     pathMappings,
     readChunkLines: (requests) => call("chunkLines", requests).catch(() => []),
   });
 
+  async function resolveStacks(stacks: string[]): Promise<StackResult[]> {
+    const isVue = (stack: string) => stack.startsWith(VUE_PREFIX);
+    const sources = new Map<string, Promise<string | null>>();
+    const read = (file: string) => {
+      if (!sources.has(file)) sources.set(file, readSource ? readSource(file) : Promise.resolve(null));
+      return sources.get(file)!;
+    };
+    const react = stacks.filter((stack) => !isVue(stack));
+    const [fromReact, fromVue] = await Promise.all([
+      react.length > 0 ? resolveReact(react) : [],
+      Promise.all(stacks.filter(isVue).map((stack) => resolveVue(stack, pathMappings, read))),
+    ]);
+    return stacks.map((stack) => (isVue(stack) ? fromVue : fromReact).shift()!);
+  }
+
+  let spot: Spot | null = null;
+
   async function toPicked(raw: RawPick): Promise<PickedElement> {
+    spot = raw.spot;
     const results = await resolveStacks(raw.hops.map((hop) => hop.stack));
     const chain = raw.hops.flatMap(({ name }, index) => {
       const result = results[index]!;
@@ -40,6 +67,7 @@ export function createPicker({ evaluate, url, pathMappings }: PickerOptions): Pi
       text: raw.text,
       className: raw.className,
       rect: raw.rect,
+      ...toMeasured(raw.measure),
       ...classify(raw),
       chain: chain.length > 0 ? chain : [{ name: raw.tag, location: null }],
     };
@@ -114,6 +142,13 @@ export function createPicker({ evaluate, url, pathMappings }: PickerOptions): Pi
       await call("ready");
       const raw = await call("identify", point);
       return raw && toPicked(raw);
+    },
+    async preview(tweaks) {
+      return spot !== null && (await call("preview", spot, tweaks));
+    },
+    async measure() {
+      const raw = spot && (await call("measure", spot));
+      return raw && toMeasured(raw);
     },
   };
 

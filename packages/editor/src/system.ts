@@ -81,7 +81,7 @@ export function attribute(element: Node, name: string): Node | null {
 
 const elementsOf = (file: SourceFile): Node[] => file.byType.get("JSXOpeningElement") ?? [];
 
-function findElement(file: SourceFile, at: SourceLocation): Node | null {
+export function findElement(file: SourceFile, at: SourceLocation): Node | null {
   const line = elementsOf(file).filter((e) => e.loc.start.line === at.line);
   const exact = line.find((e) => e.loc.start.column + 1 === at.column);
   return exact ?? (line.length === 1 ? line[0]! : null);
@@ -93,7 +93,7 @@ function evaluate(project: Project, element: Element): Evaluation {
   return { element, items: value ? ev.run(value, element.file) : [], ev };
 }
 
-const VARIANT_LABELS = [/^variant$/i, /variant/i, /^(kind|intent|appearance)$/i, /^(tone|color|theme|look|style|type)$/i];
+export const VARIANT_LABELS = [/^variant$/i, /variant/i, /^(kind|intent|appearance)$/i, /^(tone|color|theme|look|style|type)$/i];
 
 function variantAxis(items: Item[]): AxisItem | null {
   const axes = items.filter((i) => i.t === "axis");
@@ -131,7 +131,7 @@ function readEntries(project: Project, axis: AxisItem): { entries: Entry[]; prob
 }
 
 /** 함수의 이름과 선언 위치 */
-function declarationOf(file: SourceFile, fn: Node): { name: string; node: Node } {
+export function declarationOf(file: SourceFile, fn: Node): { name: string; node: Node } {
   if (fn.id?.name) return { name: fn.id.name, node: fn };
   for (let at = file.parents.get(fn); at; at = file.parents.get(at)) {
     if (at.type === "VariableDeclarator") return { name: at.id.name ?? "이름 없음", node: at };
@@ -152,14 +152,14 @@ export class Selector {
 
   constructor(private readonly project: Project) {}
 
-  private evaluation(element: Element): Evaluation {
+  evaluation(element: Element): Evaluation {
     let found = this.evaluated.get(element.node);
     if (!found) this.evaluated.set(element.node, (found = evaluate(this.project, element)));
     return found;
   }
 
   /** JSX 요소가 가리키는 프로젝트 안 컴포넌트 함수 */
-  private componentOf(element: Element): Node | null {
+  componentOf(element: Element): Node | null {
     let fn = this.functions.get(element.node);
     if (fn === undefined) {
       fn = this.project.functionOf(this.project.defineJsx(element.file, element.node.name))?.fn ?? null;
@@ -227,7 +227,7 @@ export class Selector {
   }
 
   /** 스스로 모양을 갖지 않고 className을 그대로 태그에 넘기는 요소인지 */
-  private isPlainTag({ file, node }: Element): boolean {
+  isPlainTag({ file, node }: Element): boolean {
     const name = node.name as Node;
     if (name.type === "JSXIdentifier" && /^[a-z]/.test(name.name)) return true;
     const root = name.type === "JSXMemberExpression" ? name.object : name;
@@ -236,7 +236,7 @@ export class Selector {
   }
 
   /** 여러 곳에서 함께 쓰는 컴포넌트의 몸통인지 */
-  private isWrapper(host: Element, items: Item[]): boolean {
+  isWrapper(host: Element, items: Item[]): boolean {
     if (items.some((i) => i.t === "pass")) return true;
     const fn = enclosingFunction(host.file, host.node);
     const own = host.file.parents.get(host.node)!;
@@ -253,7 +253,7 @@ export class Selector {
     return passes || this.componentUsages(fn).length >= 2;
   }
 
-  private componentUsages(fn: Node): Element[] {
+  componentUsages(fn: Node): Element[] {
     return [...this.elements()].filter((e) => this.componentOf(e) === fn);
   }
 

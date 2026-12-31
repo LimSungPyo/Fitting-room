@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
-import { basename } from "node:path";
-import type { ApplyScope, PickedElement, RunnerEvent, Session } from "@fitting-room/contract";
+import { readFile } from "node:fs/promises";
+import { basename, join } from "node:path";
+import { FULL_RADIUS } from "@fitting-room/contract";
+import type { ApplyScope, PickedElement, RunnerEvent, RunnerQuestion, Session, Shape, TweakProp, Tweaks } from "@fitting-room/contract";
 import type {
   AppEvent,
   AppState,
+  AskResult,
   CloseDecision,
   CloseReason,
   LayoutSettings,
@@ -13,7 +15,9 @@ import type {
   Notice,
   ProjectState,
 } from "../shared/ipc";
-import { createPatch, repositoryPrefix } from "./patch";
+import { isAsking } from "../shared/agents";
+import type { AgentId, AssistantSettings } from "../shared/agents";
+import { currentLook } from "../shared/style-filter";
 import type { RecoveryStore } from "./recovery-store";
 import { remapPicked } from "./remap";
 import type { Picker, Services } from "./services";
@@ -22,6 +26,9 @@ import type { SettingsStore } from "./settings-store";
 const MAX_LOG_LINES = 5000;
 const LOG_FLUSH_MS = 50;
 const SHUTDOWN_LIMIT_MS = 60_000;
+/** 고친 코드가 화면에 나타나기를 기다리는 시간. Docker에서 파일을 훑어보는 방식이면 몇 초 걸린다 */
+const SETTLE_MS = 10_000;
+const SETTLE_EVERY_MS = 200;
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 /** 대상 화면을 다루는 데 필요한 만큼만 뽑은 모양. 테스트에서는 Electron 없이 바꿔 끼운다. */
@@ -33,9 +40,6 @@ export interface TargetPort {
   focusApp(): void;
   evaluate(code: string): Promise<unknown>;
 }
-
-/** 저장할 곳을 사용자에게 묻는다. 취소하면 null */
-export type AskSavePath = (defaultName: string) => Promise<string | null>;
 
 type StorePort = Pick<SettingsStore, "settings" | "recents" | "update" | "addRecent" | "removeRecent">;
 
@@ -66,6 +70,16 @@ function locatedChain(picked: PickedElement): PickedElement | null {
   return unknown < 0 ? picked : { ...picked, chain: picked.chain.slice(0, unknown) };
 }
 
+/** 조절한 값이 모두 화면에 나타났는지. 화면 배율에 따라 1px까지 다르게 재질 수 있다 */
+function isShown(shape: Shape, tweaks: Tweaks, slack = 0): boolean {
+  return (Object.keys(tweaks) as TweakProp[]).every((prop) => {
+    const [seen, wanted] = [shape[prop], tweaks[prop]!];
+    // 버튼 높이의 절반을 넘는 둥글기는 모두 똑같이 보인다
+    if (prop === "radius") return seen === wanted || seen === FULL_RADIUS;
+    return seen === wanted || (typeof seen === "number" && Math.abs(seen - Number(wanted)) <= slack);
+  });
+}
+
 const EMPTY_SESSION_STATE = {
   target: { loading: false, error: null },
   selecting: false,
@@ -84,7 +98,6 @@ export class SessionController {
   readonly #store: StorePort;
   readonly #recovery: RecoveryPort;
   readonly #emit: (event: AppEvent) => void;
-  readonly #askSavePath: AskSavePath;
 
   #state: AppState;
   #session: Session | null = null;
@@ -94,7 +107,7 @@ export class SessionController {
   #abort: AbortController | null = null;
   #answerPrompt: ((decision: CloseDecision) => void) | null = null;
   #confirming = false;
-  #savingPatch = false;
+  #answerQuestion: ((answer: string | null) => void) | null = null;
   #cleanup: Promise<void> = Promise.resolve();
   #editing: Promise<void> | null = null;
   #shuttingDown = false;
@@ -102,6 +115,9 @@ export class SessionController {
   #redoDepth = 0;
   #pickToken = 0;
   #analysisToken = 0;
+  #settleToken = 0;
+  /** 코드에는 적었지만 화면에 아직 나타나지 않은 값 */
+  #unsettled: Tweaks = {};
   #highlightToken = 0;
 
   #logs: LogLine[] = [];
@@ -115,14 +131,12 @@ export class SessionController {
     store: StorePort,
     recovery: RecoveryPort,
     emit: (event: AppEvent) => void,
-    askSavePath: AskSavePath,
   ) {
     this.#services = services;
     this.#target = target;
     this.#store = store;
     this.#recovery = recovery;
     this.#emit = emit;
-    this.#askSavePath = askSavePath;
     this.#state = {
       project: null,
       ...EMPTY_SESSION_STATE,
@@ -147,26 +161,28 @@ export class SessionController {
     this.#cleanup = this.#services.runner.cleanupLeftovers().then(
       ({ removed }) => {
         if (removed.length > 0) {
-          this.notify("info", `지난번에 남은 실행 자원 ${removed.length}개를 정리했습니다.`);
+          this.notify("info", `지난번에 남은 개발 서버 ${removed.length}개를 껐습니다.`);
         }
       },
       (error: unknown) => {
-        this.notify("error", `지난번에 남은 실행 환경을 정리하지 못했습니다. ${messageOf(error)}`);
+        this.notify("error", `지난번에 남은 개발 서버를 끄지 못했습니다. ${messageOf(error)}`);
       },
     );
   }
 
   /**
    * 정리가 끝나면 true. 실패하거나 제한 시간을 넘기면 이유를 상태에 남기고 false.
-   * 변경을 저장할지는 confirmClose로 먼저 묻고 부른다.
+   * 변경을 둘지는 confirmClose로 먼저 묻고 부른다.
    */
   async shutdown(limitMs = SHUTDOWN_LIMIT_MS): Promise<boolean> {
     this.#shuttingDown = true;
+    this.#services.assistant.cancel();
     if (this.#session || this.#opening) {
       const message = this.#opening ? "시작하던 작업을 멈추고 정리하고 있습니다. 끝나면 앱이 꺼집니다." : null;
       this.#set({ shutdown: { status: "cleaning", message } });
     }
     this.#abort?.abort();
+    this.answerQuestion(null);
     this.#dropRecovery();
     const clean = async () => {
       await this.#cleanup;
@@ -177,7 +193,7 @@ export class SessionController {
     };
     let timer: ReturnType<typeof setTimeout> | undefined;
     const limit = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(new Error("정리가 너무 오래 걸립니다. Docker가 응답하는지 확인해 주세요.")), limitMs);
+      timer = setTimeout(() => reject(new Error("개발 서버를 끄는 데 너무 오래 걸립니다.")), limitMs);
     });
     try {
       await Promise.race([clean(), limit]);
@@ -211,12 +227,13 @@ export class SessionController {
 
   async retryOpen(): Promise<void> {
     const project = this.#state.project;
-    if (project?.phase === "failed") await this.open(project.originalDir);
+    if (project?.phase === "failed") await this.open(project.dir);
   }
 
   async closeProject(): Promise<void> {
     if (this.#opening) {
       this.#abort?.abort();
+      this.answerQuestion(null);
       this.#setProject({ phase: "stopping", message: null });
       await this.#opening;
       return;
@@ -247,19 +264,20 @@ export class SessionController {
       ...EMPTY_SESSION_STATE,
       project: {
         name: basename(dir),
-        originalDir: dir,
+        dir,
         phase: "checking",
         failedPhase: null,
         message: null,
         url: null,
-        originalHasUncommittedChanges: false,
+        question: null,
+        notice: null,
       },
     });
     try {
       await this.#cleanup;
       signal.throwIfAborted();
       const onEvent = (event: RunnerEvent) => this.#onRunnerEvent(event, signal);
-      const session = await this.#services.runner.open(dir, onEvent, signal);
+      const session = await this.#services.runner.open(dir, { onEvent, signal, ask: (question) => this.#ask(question) });
       this.#session = session;
       this.#recoveryId = randomUUID();
       if (signal.aborted) {
@@ -276,15 +294,19 @@ export class SessionController {
         evaluate: (code) => this.#target.evaluate(code),
         url: session.url,
         pathMappings: session.pathMappings,
+        readSource: (file) => readFile(join(session.projectDir, file), "utf8"),
       });
-      this.#store.addRecent(dir);
+      // 여러 개 중에 고른 것이면 다음에는 그 폴더를 바로 연다
+      this.#store.addRecent(session.projectDir);
       this.#target.load(session.url, session.id);
       this.#set({ recents: this.#store.recents });
       this.#setProject({
+        name: basename(session.projectDir),
+        dir: session.projectDir,
         phase: "ready",
         message: null,
         url: session.url,
-        originalHasUncommittedChanges: session.originalHasUncommittedChanges,
+        notice: session.notice,
       });
     } catch (error) {
       if (signal.aborted && !this.#session) {
@@ -310,6 +332,8 @@ export class SessionController {
     this.#undoDepth = 0;
     this.#redoDepth = 0;
     this.#set(EMPTY_SESSION_STATE);
+    // 다시 열었을 때 지난 기록으로 되돌리지 않게 한다. 폴더가 사라졌으면 잊을 것도 없다.
+    await this.#services.editor.forget(session.projectDir).catch(() => undefined);
     await this.#services.runner.close(session.id);
     // 실패하면 세션을 남겨 두어 다음 시도나 종료 때 다시 닫는다.
     this.#session = null;
@@ -318,6 +342,10 @@ export class SessionController {
   #onRunnerEvent(event: RunnerEvent, signal: AbortSignal): void {
     if (event.type === "log") {
       this.#addLog(event.stream, event.line);
+      return;
+    }
+    if (event.type === "exited") {
+      this.notify("error", event.message);
       return;
     }
     // 취소하다 정리에 실패해도 open()은 AbortError로 끝나므로 이유는 여기서만 알 수 있다.
@@ -333,6 +361,21 @@ export class SessionController {
     if (typeof detail !== "string") return;
     const known = new Set(this.#logs.map((item) => item.line));
     for (const line of detail.split(/\r?\n/)) if (line && !known.has(line)) this.#addLog("stderr", line);
+  }
+
+  #ask(question: RunnerQuestion): Promise<string | null> {
+    return new Promise((resolve) => {
+      this.#answerQuestion = resolve;
+      this.#setProject({ question });
+    });
+  }
+
+  answerQuestion(answer: string | null): void {
+    const resolve = this.#answerQuestion;
+    if (!resolve) return;
+    this.#answerQuestion = null;
+    this.#setProject({ question: null });
+    resolve(answer);
   }
 
   #failProject(error: unknown, prefix = ""): void {
@@ -351,18 +394,18 @@ export class SessionController {
     this.#confirming = true;
     try {
       await this.#editing;
-      const fileCount = await this.#countUnsaved();
+      const fileCount = await this.#countChanged();
       if (fileCount === 0) return true;
       // 대상 페이지가 멈춰 있어도 닫을 수 있어야 하므로 페이지의 답은 기다리지 않는다.
       void this.setSelecting(false);
       const decision = await new Promise<CloseDecision>((resolve) => {
         this.#answerPrompt = resolve;
-        this.#set({ closePrompt: { reason, fileCount, saving: false } });
+        this.#set({ closePrompt: { reason, fileCount, reverting: false } });
         this.#target.focusApp();
       });
-      if (decision !== "save") return decision === "discard";
-      this.#set({ closePrompt: { reason, fileCount, saving: true } });
-      return await this.savePatch();
+      if (decision !== "revert") return decision === "keep";
+      this.#set({ closePrompt: { reason, fileCount, reverting: true } });
+      return await this.#revertAll();
     } finally {
       this.#answerPrompt = null;
       this.#confirming = false;
@@ -375,49 +418,30 @@ export class SessionController {
     this.#answerPrompt = null;
   }
 
-  /** 저장했으면 true. 저장 창을 취소하거나 실패하면 false */
-  async savePatch(): Promise<boolean> {
+  /** 다 되돌렸으면 true. 못 하면 이유를 알리고 false */
+  async #revertAll(): Promise<boolean> {
     const session = this.#session;
-    const project = this.#state.project;
-    if (!session || project?.phase !== "ready" || this.#savingPatch) return false;
-    this.#savingPatch = true;
+    if (!session) return true;
+    const { editor } = this.#services;
     try {
-      await this.#editing;
-      const files = await this.#services.editor.changes(session.projectDir);
-      if (files.length === 0) throw new Error("저장할 변경이 없습니다.");
-      const patch = createPatch(files, await repositoryPrefix(session.originalDir));
-      const path = await this.#askSavePath(`${project.name}-fitting-room.patch`);
-      if (!path) return false;
-      await this.#writePatch(path, patch);
+      await editor.revert(session.projectDir, await editor.edits(session.projectDir));
       return true;
     } catch (error) {
-      this.notify("error", `패치를 저장하지 못했습니다. ${messageOf(error)}`);
+      this.notify("error", `되돌리지 못했습니다. ${messageOf(error)}`);
       return false;
-    } finally {
-      this.#savingPatch = false;
     }
   }
 
-  async #writePatch(path: string, patch: string): Promise<void> {
-    await writeFile(path, patch);
-    this.notify("info", `패치를 저장했습니다. 원본 저장소의 맨 위 폴더에서 git apply로 적용하세요: ${path}`);
-  }
-
   // ── 복구 ────────────────────────────────────────────
-  async saveRecovery(id: string): Promise<void> {
-    const item = this.#state.recoveries.find((recovery) => recovery.id === id);
-    if (!item || this.#savingPatch) return;
-    this.#savingPatch = true;
+  async revertRecovery(id: string): Promise<void> {
+    if (!this.#state.recoveries.some((recovery) => recovery.id === id)) return;
     try {
-      const { patch } = this.#recovery.read(id);
-      const path = await this.#askSavePath(`${item.name}-fitting-room.patch`);
-      if (!path) return;
-      await this.#writePatch(path, patch);
+      const { name, projectDir, edits } = this.#recovery.read(id);
+      const files = await this.#services.editor.revert(projectDir, edits);
       this.discardRecovery(id);
+      this.notify("info", `${name}에서 앱이 바꾼 코드를 되돌렸습니다. 파일 ${files.length}개`);
     } catch (error) {
-      this.notify("error", `패치를 저장하지 못했습니다. ${messageOf(error)}`);
-    } finally {
-      this.#savingPatch = false;
+      this.notify("error", `되돌리지 못했습니다. ${messageOf(error)}`);
     }
   }
 
@@ -427,45 +451,37 @@ export class SessionController {
       this.#recovery.remove(id);
       this.#set({ recoveries: this.#state.recoveries.filter((recovery) => recovery.id !== id) });
     } catch (error) {
-      this.notify("error", `남겨 둔 변경을 지우지 못했습니다. ${messageOf(error)}`);
+      this.notify("error", `지난 변경 기록을 지우지 못했습니다. ${messageOf(error)}`);
     }
   }
 
-  /** 앱이 갑자기 꺼져도 지금까지의 변경을 잃지 않게 남긴다. */
-  async #keepRecovery(session: Session, files: AppState["changes"]): Promise<void> {
+  /** 앱이 갑자기 꺼져도 다음 실행 때 되돌릴 수 있게 남긴다. */
+  async #keepRecovery({ projectDir }: Session): Promise<void> {
     try {
-      if (files.length === 0) {
-        this.#recovery.remove(this.#recoveryId);
-        return;
-      }
-      this.#recovery.save(this.#recoveryId, {
-        name: basename(session.originalDir),
-        originalDir: session.originalDir,
-        savedAt: Date.now(),
-        fileCount: files.length,
-        patch: createPatch(files, await repositoryPrefix(session.originalDir)),
-      });
+      const edits = await this.#services.editor.edits(projectDir);
+      if (edits.length === 0) this.#recovery.remove(this.#recoveryId);
+      else this.#recovery.save(this.#recoveryId, { name: basename(projectDir), projectDir, savedAt: Date.now(), edits });
     } catch (error) {
-      this.notify("error", `앱이 갑자기 꺼질 때를 대비한 복구본을 남기지 못했습니다. ${messageOf(error)}`);
+      this.notify("error", `앱이 갑자기 꺼질 때를 대비한 기록을 남기지 못했습니다. ${messageOf(error)}`);
     }
   }
 
-  /** 사용자가 저장하거나 버리기로 한 뒤에 부른다. */
+  /** 사용자가 두거나 되돌리기로 한 뒤에 부른다. */
   #dropRecovery(): void {
     try {
       this.#recovery.remove(this.#recoveryId);
     } catch (error) {
-      console.warn("복구본을 지우지 못했습니다.", error);
+      console.warn("변경 기록을 지우지 못했습니다.", error);
     }
   }
 
-  async #countUnsaved(): Promise<number> {
+  async #countChanged(): Promise<number> {
     const session = this.#session;
     if (!session || this.#state.project?.phase !== "ready") return 0;
     try {
       return (await this.#services.editor.changes(session.projectDir)).length;
     } catch {
-      // 비교하지 못했다고 묻지 않고 지우면 안 된다. 적용한 적이 있으면 변경이 있다고 본다.
+      // 비교하지 못했다고 묻지 않고 닫으면 안 된다. 적용한 적이 있으면 변경이 있다고 본다.
       return this.#state.changes.length || this.#undoDepth;
     }
   }
@@ -498,6 +514,87 @@ export class SessionController {
     );
   }
 
+  // ── 세부 조절 ───────────────────────────────────────
+  async previewTweaks(tweaks: Tweaks | null): Promise<void> {
+    const worn = { ...this.#unsettled, ...tweaks };
+    await this.#picker?.preview(Object.keys(worn).length > 0 ? worn : null).catch(() => undefined);
+  }
+
+  /** 코드에 적은 값이 화면에 나타나기를 더는 기다리지 않는다. */
+  #dropTweaks(): void {
+    this.#settleToken += 1;
+    this.#unsettled = {};
+    void this.previewTweaks(null);
+  }
+
+  async adjust(tweaks: Tweaks, scope: ApplyScope): Promise<void> {
+    // 키보드로 이어서 조절하면 앞의 것이 끝나기 전에 온다. 버리면 화면과 코드가 어긋난다.
+    while (this.#editing) await this.#editing;
+    const { selection } = this.#state;
+    const option = selection?.analysis?.scopes.find((item) => item.scope === scope);
+    const picked = selection && locatedChain(selection.picked);
+    if (!picked || !option) return;
+    const locked = (Object.keys(tweaks) as TweakProp[]).map((prop) => option.locked?.[prop]).find(Boolean);
+    if (!option.available || locked) {
+      this.notify("error", locked ?? option.reason ?? "조절할 수 없는 요소입니다.");
+      return this.previewTweaks(null);
+    }
+    let changed = false;
+    await this.#edit("apply", async (session) => {
+      const { files } = await this.#services.editor.adjust(session.projectDir, picked, tweaks, scope);
+      changed = files.length > 0;
+      if (!changed) return files;
+      this.#undoDepth += 1;
+      this.#redoDepth = 0;
+      // 모든 버튼을 바꿔도 위험을 알리는 버튼은 빠지므로, 고른 버튼에는 나타나지 않을 수 있다.
+      const { usage } = selection.analysis!;
+      const included = !usage || option.usages.some((at) => at.file === usage.file && at.line === usage.line && at.column === usage.column);
+      if (included) {
+        this.#unsettled = { ...this.#unsettled, ...tweaks };
+        const now = this.#state.selection;
+        if (now?.picked.shape) this.#set({ selection: { ...now, picked: { ...now.picked, shape: { ...now.picked.shape, ...tweaks } } } });
+      }
+      this.#set({ applied: null });
+      this.notify("info", `세부 조절을 적용했습니다. 파일 ${files.length}개`);
+      return files;
+    });
+    await this.previewTweaks(null);
+    if (changed) void this.#settle();
+  }
+
+  /**
+   * 고친 코드가 화면에 나타날 때까지 고른 요소를 다시 잰다.
+   * 조절한 값은 나타날 때까지 미리보기로 덮어 두어, 잠깐 옛 모양으로 돌아가 보이지 않게 한다.
+   */
+  async #settle(): Promise<void> {
+    const token = (this.#settleToken += 1);
+    const picker = this.#picker;
+    const until = Date.now() + SETTLE_MS;
+    while (picker) {
+      const measured = await picker.measure().catch(() => null);
+      if (token !== this.#settleToken) return;
+      const waiting = Object.keys(this.#unsettled).length > 0;
+      const late = Date.now() > until;
+      const arrived = measured !== null && isShown(measured.shape, this.#unsettled);
+      let kept = this.#unsettled;
+      if (waiting && (arrived || late)) {
+        const close = measured !== null && isShown(measured.shape, kept, 1);
+        if (!close) kept = {};
+        this.#unsettled = {};
+        void this.previewTweaks(null);
+        if (measured && !close) this.notify("info", "코드에는 적었지만 화면에는 아직 그대로입니다. 다른 스타일이 덮어쓰고 있을 수 있습니다.");
+      }
+      const { selection } = this.#state;
+      if (selection && (measured || late)) {
+        const next = measured ? { ...measured, shape: { ...measured.shape, ...kept } } : { shape: undefined };
+        const picked = { ...selection.picked, ...next } as PickedElement;
+        if (JSON.stringify(picked) !== JSON.stringify(selection.picked)) this.#set({ selection: { ...selection, picked } });
+      }
+      if (late || (waiting && arrived)) return;
+      await new Promise((resolve) => setTimeout(resolve, SETTLE_EVERY_MS));
+    }
+  }
+
   /** 선택 모드에서 Enter를 누르면 마우스 대신 포커스된 요소를 고른다. */
   async pickFocused(): Promise<void> {
     const picker = this.#picker;
@@ -520,6 +617,7 @@ export class SessionController {
 
   async clearSelection(): Promise<void> {
     void this.setHighlight(null);
+    this.#dropTweaks();
     this.#analysisToken += 1;
     this.#set({ selection: null, applied: null });
   }
@@ -541,6 +639,7 @@ export class SessionController {
   }
 
   async #select(picked: PickedElement): Promise<void> {
+    this.#dropTweaks();
     this.#set({ selection: { id: this.#nextId++, picked, analysis: null, error: null }, applied: null });
     this.#target.focusApp();
     await this.#analyze();
@@ -559,7 +658,8 @@ export class SessionController {
     }
     try {
       const analysis = await this.#services.editor.analyze(session.projectDir, known);
-      if (token === this.#analysisToken) this.#set({ selection: { id, picked, analysis, error: null } });
+      // 분석하는 동안 화면에서 다시 잰 모양을 옛것으로 덮지 않는다.
+      if (token === this.#analysisToken) this.#set({ selection: { id, picked: this.#state.selection!.picked, analysis, error: null } });
     } catch (error) {
       if (token !== this.#analysisToken) return;
       this.#set({ selection: { id, picked, analysis: null, error: `코드를 분석하지 못했습니다. ${messageOf(error)}` } });
@@ -577,6 +677,7 @@ export class SessionController {
       this.notify("error", option.reason ?? "적용할 수 없는 스타일입니다.");
       return;
     }
+    this.#dropTweaks();
     await this.#edit("apply", async (session) => {
       const { editor } = this.#services;
       const result = await editor.apply(session.projectDir, picked, styleId, scope);
@@ -586,10 +687,36 @@ export class SessionController {
       this.notify("info", `‘${style.name}’ 스타일을 적용했습니다. 파일 ${result.files.length}개`);
       return result.files;
     });
+    void this.#settle();
+  }
+
+  setAgent(agent: AgentId): void {
+    this.#updateAssistant({ agent });
+  }
+
+  setAssistant({ agent, on }: { agent: AgentId; on: boolean }): void {
+    const { agreed } = this.#store.settings.assistant;
+    this.#updateAssistant({ on, ...(on ? { agreed: [...new Set([...agreed, agent])] } : {}) });
+  }
+
+  #updateAssistant(patch: Partial<AssistantSettings>): void {
+    // 에이전트를 바꾸거나 끄면 묻고 있던 답은 쓸모가 없다
+    this.#services.assistant.cancel();
+    this.#store.update({ assistant: { ...this.#store.settings.assistant, ...patch } });
+    this.#set({ settings: this.#store.settings });
+  }
+
+  async askStyles({ agent, request }: { agent: AgentId; request: string }): Promise<AskResult> {
+    const { selection, applied, settings } = this.#state;
+    if (!isAsking(agent, settings.assistant) || !selection) return { ok: false, message: null };
+    const { styles, assistant } = this.#services;
+    const current = currentLook(selection.picked, styles.find((style) => style.id === applied?.styleId));
+    return assistant.ask(agent, request, styles.filter((style) => style.kind === selection.picked.kind), current);
   }
 
   async undo(): Promise<void> {
     if (!this.#state.canUndo) return;
+    this.#dropTweaks();
     await this.#edit("undo", async (session) => {
       const result = await this.#services.editor.undo(session.projectDir);
       this.#undoDepth = result ? this.#undoDepth - 1 : 0;
@@ -598,10 +725,12 @@ export class SessionController {
       this.notify("info", result ? "되돌렸습니다." : "되돌릴 변경이 없습니다.");
       return result?.files ?? [];
     });
+    void this.#settle();
   }
 
   async redo(): Promise<void> {
     if (!this.#state.canRedo) return;
+    this.#dropTweaks();
     await this.#edit("redo", async (session) => {
       const result = await this.#services.editor.redo(session.projectDir);
       this.#redoDepth = result ? this.#redoDepth - 1 : 0;
@@ -610,6 +739,7 @@ export class SessionController {
       this.notify("info", result ? "다시 적용했습니다." : "다시 적용할 변경이 없습니다.");
       return result?.files ?? [];
     });
+    void this.#settle();
   }
 
   async #edit(
@@ -631,7 +761,7 @@ export class SessionController {
         }
         const changes = await this.#services.editor.changes(session.projectDir);
         this.#set({ changes });
-        await this.#keepRecovery(session, changes);
+        await this.#keepRecovery(session);
         await this.#analyze();
       } catch (error) {
         this.notify("error", messageOf(error));
